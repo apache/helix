@@ -2171,12 +2171,13 @@ public class ZkClient implements Watcher {
       return waitForKeeperState(KeeperState.SyncConnected, time, timeUnit);
     }
 
-    // With SASL the state ends at SaslAuthenticated and does not go back to SyncConnected. When
-    // ZooKeeper cannot set up its SASL client (for example the login fails) it keeps connecting
-    // without SASL if the server allows it, and the state then stays at SyncConnected.
+    // With SASL the state ends at SaslAuthenticated and does not go back to SyncConnected. It can
+    // still read SyncConnected when no SaslAuthenticated is going to arrive: ZooKeeper could not set
+    // up its SASL client (for example the login fails) and connects without SASL, or this is a
+    // shared client created after its connection had already authenticated.
     return waitForKeeperState(KeeperState.SaslAuthenticated,
         () -> _currentState == KeeperState.SaslAuthenticated
-            || (_currentState == KeeperState.SyncConnected && isSaslSkipped()),
+            || (_currentState == KeeperState.SyncConnected && isSaslNotPending()),
         time, timeUnit);
   }
 
@@ -3502,10 +3503,11 @@ public class ZkClient implements Watcher {
   }
 
   /**
-   * Checks if SASL is configured but ZooKeeper connects without it: its SASL client could not be
-   * created, for example because the login failed.
+   * Checks if there is no SASL authentication left to wait for: ZooKeeper has no SASL client
+   * because it could not create one (for example the login failed), or its SASL client has already
+   * completed.
    */
-  private boolean isSaslSkipped() {
+  private boolean isSaslNotPending() {
     try {
       ZkConnection zkConnection = (ZkConnection) getConnection();
       ZooKeeper zk = zkConnection == null ? null : zkConnection.getZookeeper();
@@ -3513,9 +3515,9 @@ public class ZkClient implements Watcher {
         return false;
       }
       ZooKeeperSaslClient saslClient = zk.getSaslClient();
-      return saslClient == null;
+      return saslClient == null || saslClient.isComplete();
     } catch (Exception e) {
-      LOG.warn("zkclient {}, Failed to determine if SASL was skipped, assuming false", _uid, e);
+      LOG.warn("zkclient {}, Failed to determine if SASL is pending, assuming it is", _uid, e);
       return false;
     }
   }

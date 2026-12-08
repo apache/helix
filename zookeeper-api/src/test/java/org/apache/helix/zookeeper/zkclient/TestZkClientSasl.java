@@ -35,9 +35,11 @@ import javax.security.auth.login.LoginException;
 import javax.security.auth.spi.LoginModule;
 
 import org.apache.commons.io.FileUtils;
+import org.apache.helix.zookeeper.api.client.HelixZkClient;
 import org.apache.helix.zookeeper.impl.TestHelper;
 import org.apache.helix.zookeeper.impl.ZkTestBase;
 import org.apache.helix.zookeeper.impl.client.ZkClient;
+import org.apache.helix.zookeeper.impl.factory.SharedZkClientFactory;
 import org.apache.helix.zookeeper.zkclient.serialize.BasicZkSerializer;
 import org.apache.helix.zookeeper.zkclient.serialize.SerializableSerializer;
 import org.apache.zookeeper.Watcher.Event.KeeperState;
@@ -133,6 +135,7 @@ public class TestZkClientSasl extends ZkTestBase {
     File logDir = Files.createTempDirectory("zk-digest-log").toFile();
     ZooKeeperServer server = null;
     NIOServerCnxnFactory factory = null;
+    HelixZkClient sharedClient = null;
     try {
       Configuration.setConfiguration(digestJaasConfiguration());
       // the registry reads this property only once, so make it read it again
@@ -140,6 +143,8 @@ public class TestZkClientSasl extends ZkTestBase {
       ProviderRegistry.reset();
       // the server closes a session that does not authenticate, like in a secured deployment
       System.setProperty("zookeeper.sessionRequireClientSASLAuth", "true");
+      // DIGEST-MD5 is not available to the ZooKeeper client in FIPS mode, which is on by default
+      System.setProperty("zookeeper.fips-mode", "false");
 
       int port = TestHelper.getRandomPort();
       server = new ZooKeeperServer(dataDir, logDir, 2000);
@@ -162,7 +167,18 @@ public class TestZkClientSasl extends ZkTestBase {
           "The client should reach SaslAuthenticated");
       Assert.assertTrue(_zkClient.waitUntilConnected(2, TimeUnit.SECONDS),
           "waitUntilConnected should return once SASL authentication has completed");
+
+      // A shared client is created after its connection has authenticated, so it never receives
+      // SaslAuthenticated itself
+      sharedClient = SharedZkClientFactory.getInstance().buildZkClient(
+          new HelixZkClient.ZkConnectionConfig("localhost:" + port),
+          new HelixZkClient.ZkClientConfig());
+      Assert.assertTrue(sharedClient.waitUntilConnected(5, TimeUnit.SECONDS),
+          "waitUntilConnected should return for a shared client on an authenticated connection");
     } finally {
+      if (sharedClient != null) {
+        sharedClient.close();
+      }
       if (_zkClient != null && !_zkClient.isClosed()) {
         _zkClient.close();
       }
@@ -174,6 +190,7 @@ public class TestZkClientSasl extends ZkTestBase {
       }
       System.clearProperty("zookeeper.authProvider.1");
       System.clearProperty("zookeeper.sessionRequireClientSASLAuth");
+      System.clearProperty("zookeeper.fips-mode");
       ProviderRegistry.reset();
       FileUtils.deleteQuietly(dataDir);
       FileUtils.deleteQuietly(logDir);

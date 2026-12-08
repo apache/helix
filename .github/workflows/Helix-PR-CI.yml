@@ -11,6 +11,7 @@ jobs:
   PR_CI:
 
     runs-on: ubuntu-latest
+    timeout-minutes: 225
 
     steps:
     - uses: actions/checkout@v2
@@ -24,6 +25,7 @@ jobs:
       run: mvn clean install -Dmaven.test.skip.exec=true -DretryFailedDeploymentCount=5
     - name: Run All Tests
       run: mvn -q -fae test
+      timeout-minutes: 210
     - name: Print Tests Results
       run: .github/scripts/printTestResult.sh
       if: ${{ success() || failure() }}

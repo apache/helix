@@ -21,6 +21,7 @@ jobs:
   MANUAL_CI:
 
     runs-on: ubuntu-latest
+    timeout-minutes: 225
 
     steps:
       - uses: actions/checkout@v2
@@ -36,6 +37,7 @@ jobs:
         run: mvn clean install -Dmaven.test.skip.exec=true -DretryFailedDeploymentCount=5
       - name: Run All Tests
         run: mvn -B -V -e -ntp "-Dstyle.color=always" ${{ github.event.inputs.mvnOpts }} ${{ github.event.inputs.goals }}
+        timeout-minutes: 210
       # Temporarily disabled due to enterprise policy restriction
       # TODO: Re-enable once an approved alternative is found
       # - name: Test Report

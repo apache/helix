@@ -20,9 +20,6 @@ package org.apache.helix.controller.rebalancer.waged.constraints;
  */
 
 import java.io.IOException;
-import java.util.HashMap;
-import java.util.Map;
-import java.util.Set;
 
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
@@ -159,14 +156,16 @@ public class TestConstraintBasedAlgorithm {
             ImmutableMap.of(soft1, 1f, soft2, 1f));
     ClusterModel clusterModel = new ClusterModelTestHelper().getMultiNodeClusterModel();
     // increase the ask capacity of item 3, which will trigger the capacity constraint to fail.
-    Map<String, Set<AssignableReplica>> assignableReplicaMap = new HashMap<>(clusterModel.getAssignableReplicaMap());
-    Set<AssignableReplica> resourceAssignableReplicas = assignableReplicaMap.get("Resource3");
-    AssignableReplica replica = resourceAssignableReplicas.iterator().next();
+    AssignableReplica replica = clusterModel.getAssignableReplicaMap().get("Resource3").stream()
+        .filter(AssignableReplica::isReplicaTopState).findFirst().get();
     replica.getCapacity().put("item3", 40); // available: 30, requested: 40.
 
     HelixRebalanceException ex = assertFailsToCalculate(algorithm, clusterModel);
-    Assert.assertTrue(ex.getMessage().contains("Unable to find any available candidate node"),
-        ex.getMessage());
+    String message = ex.getMessage();
+    Assert.assertTrue(message.contains(
+        "Unable to find any available candidate node for partition " + replica.getPartitionName()),
+        message);
+    Assert.assertTrue(message.contains(nodeCapacityConstraint.getDescription()), message);
   }
 
   private static HelixRebalanceException assertFailsToCalculate(ConstraintBasedAlgorithm algorithm,
@@ -174,9 +173,11 @@ public class TestConstraintBasedAlgorithm {
     try {
       algorithm.calculate(clusterModel);
     } catch (HelixRebalanceException ex) {
-      Assert.assertEquals(ex.getFailureType(), HelixRebalanceException.Type.FAILED_TO_CALCULATE);
+      Assert.assertEquals(ex.getFailureType(), HelixRebalanceException.Type.FAILED_TO_CALCULATE,
+          ex.getMessage());
       return ex;
     }
-    throw new AssertionError("Expected a HelixRebalanceException");
+    throw new AssertionError(
+        "calculate() returned normally, expected a HelixRebalanceException (FAILED_TO_CALCULATE)");
   }
 }

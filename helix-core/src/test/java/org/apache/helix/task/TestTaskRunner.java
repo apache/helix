@@ -23,6 +23,9 @@ import org.apache.helix.HelixException;
 import org.apache.helix.HelixManager;
 import org.apache.helix.PropertyKey;
 import org.apache.helix.model.CurrentState;
+import org.apache.helix.model.LiveInstance;
+import org.apache.helix.zookeeper.zkclient.exception.ZkInterruptedException;
+import org.mockito.ArgumentCaptor;
 import org.testng.Assert;
 import org.testng.annotations.Test;
 
@@ -36,16 +39,16 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 public class TestTaskRunner {
-  private static final String SESSION_ID = "session";
+  private static final String SESSION_ID = "1a2b3c";
+  private static final String NEW_SESSION_ID = "2b3c4d";
 
   @Test(timeOut = 5000)
   public void testRetriesTerminalStateUpdateAfterTemporaryDisconnect() {
     HelixManager manager = mock(HelixManager.class);
-    HelixDataAccessor accessor = mockAccessor();
+    HelixDataAccessor accessor = mockAccessor(SESSION_ID);
     when(manager.getHelixDataAccessor())
         .thenThrow(new HelixException("not connected"))
         .thenReturn(accessor);
-    when(manager.getSessionId()).thenReturn(SESSION_ID);
     TaskStateModel stateModel = mock(TaskStateModel.class);
 
     TaskRunner runner = new TaskRunner(completedTask(), "job", "job_0", "instance", manager,
@@ -54,18 +57,17 @@ public class TestTaskRunner {
 
     Assert.assertEquals(runner.waitTillDone().getStatus(), TaskResult.Status.COMPLETED);
     verify(manager, times(2)).getHelixDataAccessor();
-    verify(accessor).updateProperty(any(PropertyKey.class), any(CurrentState.class));
+    verifyCompletedStateWasWritten(accessor);
     verify(stateModel).updateState(TaskPartitionState.COMPLETED.name());
   }
 
   @Test(timeOut = 5000)
   public void testDoesNotWriteTaskStateAfterSessionChanges() {
     HelixManager manager = mock(HelixManager.class);
-    HelixDataAccessor accessor = mockAccessor();
+    HelixDataAccessor accessor = mockAccessor(NEW_SESSION_ID);
     when(manager.getHelixDataAccessor())
         .thenThrow(new HelixException("not connected"))
         .thenReturn(accessor);
-    when(manager.getSessionId()).thenReturn("new-session");
     TaskStateModel stateModel = mock(TaskStateModel.class);
 
     TaskRunner runner = new TaskRunner(completedTask(), "job", "job_0", "instance", manager,
@@ -78,15 +80,79 @@ public class TestTaskRunner {
     verify(accessor, never()).updateProperty(any(PropertyKey.class), any(CurrentState.class));
   }
 
-  private static HelixDataAccessor mockAccessor() {
+  @Test(timeOut = 5000)
+  public void testWritesTerminalStateAfterTaskExecutorShutdown() {
+    HelixManager manager = mock(HelixManager.class);
+    HelixDataAccessor accessor = mockAccessor(SESSION_ID);
+    when(manager.getHelixDataAccessor()).thenReturn(accessor);
+    TaskStateModel stateModel = mock(TaskStateModel.class);
+    when(stateModel.isShutdown()).thenReturn(true);
+
+    TaskRunner runner = new TaskRunner(completedTask(), "job", "job_0", "instance", manager,
+        SESSION_ID, stateModel);
+    runner.run();
+
+    Assert.assertEquals(runner.waitTillDone().getStatus(), TaskResult.Status.COMPLETED);
+    verify(manager).getHelixDataAccessor();
+    verifyCompletedStateWasWritten(accessor);
+    verify(stateModel).updateState(TaskPartitionState.COMPLETED.name());
+  }
+
+  @Test(timeOut = 5000)
+  public void testGivesUpWhenManagerNeverReconnects() {
+    HelixManager manager = mock(HelixManager.class);
+    when(manager.getHelixDataAccessor()).thenThrow(new HelixException("not connected"));
+    TaskStateModel stateModel = mock(TaskStateModel.class);
+
+    TaskRunner runner = new TaskRunner(completedTask(), "job", "job_0", "instance", manager,
+        SESSION_ID, stateModel, 250);
+    runner.run();
+
+    Assert.assertEquals(runner.waitTillDone().getStatus(), TaskResult.Status.COMPLETED);
+    verify(manager, org.mockito.Mockito.atLeastOnce()).getHelixDataAccessor();
+    verify(stateModel, never()).updateState(anyString());
+  }
+
+  @Test(timeOut = 5000)
+  public void testReturnsQuietlyWhenAccessorWaitIsInterrupted() throws InterruptedException {
+    HelixManager manager = mock(HelixManager.class);
+    when(manager.getHelixDataAccessor()).thenAnswer(invocation -> {
+      throw new ZkInterruptedException(new InterruptedException("interrupted"));
+    });
+    TaskStateModel stateModel = mock(TaskStateModel.class);
+    TaskRunner runner = new TaskRunner(completedTask(), "job", "job_0", "instance", manager,
+        SESSION_ID, stateModel);
+    Thread runnerThread = new Thread(runner);
+
+    runnerThread.start();
+    runnerThread.join(4000);
+
+    Assert.assertFalse(runnerThread.isAlive(), "runner should stop after the ZK wait is interrupted");
+    Assert.assertTrue(runnerThread.isInterrupted(), "runner should preserve its interrupted status");
+    Assert.assertEquals(runner.waitTillDone().getStatus(), TaskResult.Status.COMPLETED);
+    verify(manager).getHelixDataAccessor();
+    verify(stateModel, never()).updateState(anyString());
+  }
+
+  private static HelixDataAccessor mockAccessor(String sessionId) {
     HelixDataAccessor accessor = mock(HelixDataAccessor.class);
     PropertyKey.Builder keyBuilder = mock(PropertyKey.Builder.class);
     PropertyKey key = mock(PropertyKey.class);
+    LiveInstance liveInstance = new LiveInstance("instance");
+    liveInstance.getRecord().setEphemeralOwner(Long.parseUnsignedLong(sessionId, 16));
     when(accessor.keyBuilder()).thenReturn(keyBuilder);
+    when(keyBuilder.liveInstance(anyString())).thenReturn(key);
+    when(accessor.getProperty(eq(key))).thenReturn(liveInstance);
     when(keyBuilder.currentState(anyString(), anyString(), anyString())).thenReturn(key);
     when(keyBuilder.taskCurrentState(anyString(), anyString(), anyString())).thenReturn(key);
     when(accessor.updateProperty(eq(key), any(CurrentState.class))).thenReturn(true);
     return accessor;
+  }
+
+  private static void verifyCompletedStateWasWritten(HelixDataAccessor accessor) {
+    ArgumentCaptor<CurrentState> stateCaptor = ArgumentCaptor.forClass(CurrentState.class);
+    verify(accessor).updateProperty(any(PropertyKey.class), stateCaptor.capture());
+    Assert.assertEquals(stateCaptor.getValue().getState("job_0"), TaskPartitionState.COMPLETED.name());
   }
 
   private static Task completedTask() {

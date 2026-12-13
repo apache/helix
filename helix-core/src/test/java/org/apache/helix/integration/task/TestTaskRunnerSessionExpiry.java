@@ -21,6 +21,7 @@ package org.apache.helix.integration.task;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 
 import org.apache.helix.AccessOption;
 import org.apache.helix.HelixDataAccessor;
@@ -59,6 +60,8 @@ public class TestTaskRunnerSessionExpiry extends ZkTestBase {
     CountDownLatch taskStarted = new CountDownLatch(1);
     CountDownLatch finishTask = new CountDownLatch(1);
     Thread taskRunnerThread = null;
+    Thread sessionExpiryThread = null;
+    AtomicReference<Throwable> sessionExpiryFailure = new AtomicReference<>();
     try {
       participant.syncStart();
       String originalSessionId = participant.getSessionId();
@@ -101,7 +104,14 @@ public class TestTaskRunnerSessionExpiry extends ZkTestBase {
           "task should be running before the participant session expires");
 
       participant.blockNextSessionHandling();
-      ZkTestHelper.asyncExpireSession(participant.getZkClient());
+      sessionExpiryThread = new Thread(() -> {
+        try {
+          ZkTestHelper.expireSession(participant.getZkClient());
+        } catch (Throwable t) {
+          sessionExpiryFailure.set(t);
+        }
+      }, "TestTaskRunnerSessionExpiry-expireSession");
+      sessionExpiryThread.start();
       Assert.assertTrue(participant.awaitSessionHandling(SESSION_WAIT_MS, TimeUnit.MILLISECONDS),
           "the participant should enter its new-session handler");
       Assert.assertEquals(participant.getSessionId(), originalSessionId,
@@ -123,6 +133,9 @@ public class TestTaskRunnerSessionExpiry extends ZkTestBase {
       Assert.assertTrue(
           participant.awaitSessionHandlingComplete(SESSION_WAIT_MS, TimeUnit.MILLISECONDS),
           "the participant should finish handling its new session");
+      sessionExpiryThread.join(SESSION_WAIT_MS);
+      Assert.assertFalse(sessionExpiryThread.isAlive(), "expireSession should return");
+      Assert.assertNull(sessionExpiryFailure.get(), "session expiration should succeed");
       LiveInstance newLiveInstance = accessor.getProperty(liveInstanceKey);
       Assert.assertNotNull(newLiveInstance);
       Assert.assertFalse(originalSessionId.equals(newLiveInstance.getEphemeralOwner()));
@@ -131,6 +144,9 @@ public class TestTaskRunnerSessionExpiry extends ZkTestBase {
       participant.allowSessionHandling();
       if (taskRunnerThread != null) {
         taskRunnerThread.join(SESSION_WAIT_MS);
+      }
+      if (sessionExpiryThread != null) {
+        sessionExpiryThread.join(SESSION_WAIT_MS);
       }
       if (participant.isSessionHandlingStarted()) {
         participant.awaitSessionHandlingComplete(SESSION_WAIT_MS, TimeUnit.MILLISECONDS);

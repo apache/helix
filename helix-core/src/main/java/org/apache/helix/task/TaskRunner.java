@@ -1,7 +1,5 @@
 package org.apache.helix.task;
 
-import java.util.concurrent.TimeUnit;
-
 /*
  * Licensed to the Apache Software Foundation (ASF) under one
  * or more contributor license agreements.  See the NOTICE file
@@ -21,6 +19,8 @@ import java.util.concurrent.TimeUnit;
  * under the License.
  */
 
+import java.util.concurrent.TimeUnit;
+
 import org.apache.helix.HelixDataAccessor;
 import org.apache.helix.HelixException;
 import org.apache.helix.HelixManager;
@@ -28,6 +28,8 @@ import org.apache.helix.PropertyKey;
 import org.apache.helix.SystemPropertyKeys;
 import org.apache.helix.model.CurrentState;
 import org.apache.helix.model.LiveInstance;
+import org.apache.helix.util.HelixUtil;
+import org.apache.helix.zookeeper.api.client.HelixZkClient;
 import org.apache.helix.zookeeper.zkclient.exception.ZkInterruptedException;
 import org.apache.helix.task.TaskResult.Status;
 import org.slf4j.Logger;
@@ -41,7 +43,7 @@ public class TaskRunner implements Runnable {
   private static final Logger LOG = LoggerFactory.getLogger(TaskRunner.class);
   private static final long INITIAL_STATE_UPDATE_RETRY_INTERVAL_MS = 100;
   private static final long MAX_STATE_UPDATE_RETRY_INTERVAL_MS = 1000;
-  private static final long MAX_STATE_UPDATE_RETRY_DURATION_MS = 30_000;
+  private static final long STATE_UPDATE_RETRY_DEADLINE_MARGIN_MS = 1000;
   private final HelixManager _manager;
   private final String _taskName;
   private final String _taskPartition;
@@ -67,7 +69,7 @@ public class TaskRunner implements Runnable {
   public TaskRunner(Task task, String taskName, String taskPartition, String instance,
       HelixManager manager, String sessionId, TaskStateModel stateModel) {
     this(task, taskName, taskPartition, instance, manager, sessionId, stateModel,
-        MAX_STATE_UPDATE_RETRY_DURATION_MS);
+        defaultStateUpdateRetryDurationMs());
   }
 
   TaskRunner(Task task, String taskName, String taskPartition, String instance,
@@ -200,13 +202,16 @@ public class TaskRunner implements Runnable {
    * @param state The state transition that is being requested.
    */
   private void updateCurrentState(TaskPartitionState state) {
-    HelixDataAccessor accessor = getDataAccessorForCurrentSession();
-    if (accessor == null) {
+    StateUpdateAccess access = getDataAccessorForCurrentSession();
+    if (access.staleSession) {
       return;
     }
     synchronized (_stateModel) {
       _stateModel.updateState(state.name());
-      if (!setZKCurrentState(accessor, _instance, _sessionId, _taskName, _taskPartition, state)) {
+      if (access.accessor == null) {
+        return;
+      }
+      if (!setZKCurrentState(access.accessor, _instance, _sessionId, _taskName, _taskPartition, state)) {
         LOG.error(String.format(
             "Failed to set the requested state to %s for instance %s, session id %s, task partition %s.",
             state, _instance, _sessionId, _taskPartition));
@@ -215,11 +220,14 @@ public class TaskRunner implements Runnable {
   }
 
   /**
-   * Gets an accessor for this task's session, retrying transient connection failures. A task state
-   * update must not be written under a new session: the state model reset for that session will
-   * take over instead.
+   * Gets an accessor for this task's session, retrying transient connection failures. A confirmed
+   * stale session must not update its state model because the new session's reset takes over. When
+   * ZK remains unavailable, the in-memory state is still advanced so Helix can publish it later
+   * through its state-model/current-state mismatch handling. The deadline is checked between
+   * attempts; a single accessor request may itself block for the configured connected-wait timeout,
+   * so the total time can exceed the retry duration by that wait.
    */
-  private HelixDataAccessor getDataAccessorForCurrentSession() {
+  private StateUpdateAccess getDataAccessorForCurrentSession() {
     long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(_stateUpdateRetryDurationMs);
     long retryIntervalMs = INITIAL_STATE_UPDATE_RETRY_INTERVAL_MS;
     while (true) {
@@ -229,25 +237,25 @@ public class TaskRunner implements Runnable {
         if (liveInstance == null || !_sessionId.equals(liveInstance.getEphemeralOwner())) {
           LOG.warn("Skipping stale state update for task {} in session {} because the live instance "
                   + "is missing or belongs to another session.", _taskPartition, _sessionId);
-          return null;
+          return StateUpdateAccess.staleSession();
         }
-        return accessor;
+        return StateUpdateAccess.available(accessor);
       } catch (ZkInterruptedException e) {
         Thread.currentThread().interrupt();
         LOG.warn("Interrupted while obtaining a connected data accessor for task {} in session {}.",
             _taskPartition, _sessionId);
-        return null;
-      } catch (HelixException e) {
+        return StateUpdateAccess.unavailable();
+      } catch (RuntimeException e) {
         if (Thread.currentThread().isInterrupted() || _stateModel.isShutdown()) {
           LOG.warn("Task runner is stopping; skipping state update for task {} in session {}.",
               _taskPartition, _sessionId);
-          return null;
+          return StateUpdateAccess.unavailable();
         }
         long remainingNanos = deadline - System.nanoTime();
         if (remainingNanos <= 0) {
           LOG.error("Giving up on the state update for task {} in session {}: not connected.",
               _taskPartition, _sessionId, e);
-          return null;
+          return StateUpdateAccess.unavailable();
         }
         long sleepMs = Math.min(retryIntervalMs,
             Math.max(1, TimeUnit.NANOSECONDS.toMillis(remainingNanos)));
@@ -259,10 +267,38 @@ public class TaskRunner implements Runnable {
           Thread.currentThread().interrupt();
           LOG.warn("Interrupted while retrying the state update for task {} in session {}.",
               _taskPartition, _sessionId, interruptedException);
-          return null;
+          return StateUpdateAccess.unavailable();
         }
         retryIntervalMs = Math.min(retryIntervalMs * 2, MAX_STATE_UPDATE_RETRY_INTERVAL_MS);
       }
+    }
+  }
+
+  private static long defaultStateUpdateRetryDurationMs() {
+    int sessionTimeoutMs = HelixUtil.getSystemPropertyAsInt(SystemPropertyKeys.ZK_SESSION_TIMEOUT,
+        HelixZkClient.DEFAULT_SESSION_TIMEOUT);
+    return (long) sessionTimeoutMs + STATE_UPDATE_RETRY_DEADLINE_MARGIN_MS;
+  }
+
+  private static class StateUpdateAccess {
+    private final HelixDataAccessor accessor;
+    private final boolean staleSession;
+
+    private StateUpdateAccess(HelixDataAccessor accessor, boolean staleSession) {
+      this.accessor = accessor;
+      this.staleSession = staleSession;
+    }
+
+    private static StateUpdateAccess available(HelixDataAccessor accessor) {
+      return new StateUpdateAccess(accessor, false);
+    }
+
+    private static StateUpdateAccess unavailable() {
+      return new StateUpdateAccess(null, false);
+    }
+
+    private static StateUpdateAccess staleSession() {
+      return new StateUpdateAccess(null, true);
     }
   }
 

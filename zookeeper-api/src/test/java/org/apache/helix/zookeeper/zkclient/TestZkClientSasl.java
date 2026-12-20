@@ -40,8 +40,11 @@ import org.apache.helix.zookeeper.impl.TestHelper;
 import org.apache.helix.zookeeper.impl.ZkTestBase;
 import org.apache.helix.zookeeper.impl.client.ZkClient;
 import org.apache.helix.zookeeper.impl.factory.SharedZkClientFactory;
+import org.apache.helix.zookeeper.zkclient.exception.ZkException;
+import org.apache.helix.zookeeper.zkclient.exception.ZkTimeoutException;
 import org.apache.helix.zookeeper.zkclient.serialize.BasicZkSerializer;
 import org.apache.helix.zookeeper.zkclient.serialize.SerializableSerializer;
+import org.apache.zookeeper.KeeperException;
 import org.apache.zookeeper.Watcher.Event.KeeperState;
 import org.apache.zookeeper.client.ZKClientConfig;
 import org.apache.zookeeper.server.NIOServerCnxnFactory;
@@ -197,6 +200,89 @@ public class TestZkClientSasl extends ZkTestBase {
     }
   }
 
+  @DataProvider(name = "authenticationFailures")
+  public Object[][] authenticationFailures() {
+    // scenario, client password, server SASL mode, zookeeper.fips-mode
+    return new Object[][] {
+        {"wrong password, server requires SASL", "wrong", "required", "false"},
+        {"wrong password, SASL optional on the server", "wrong", "optional", "false"},
+        // ZooKeeper 3.9.5 turns FIPS mode on by default, and DIGEST-MD5 is not available in it
+        {"correct password, FIPS mode left at its default", "secret", "required", null},
+        {"DIGEST entry, server without SASL", "secret", "none", "false"}
+    };
+  }
+
+  /**
+   * When SASL authentication fails for good, ZooKeeper puts its handle in AUTH_FAILED within
+   * milliseconds and never recovers it. connect() has to report that failure at once, as an
+   * authentication error, and not wait out the connection timeout to report a timeout.
+   */
+  @Test(dataProvider = "authenticationFailures")
+  public void testConnectFailsAtOnceWhenSaslAuthenticationFails(String scenario,
+      String clientPassword, String serverSasl, String fipsMode) throws Exception {
+    final int connectionTimeoutMs = 10 * 1000;
+    File dataDir = Files.createTempDirectory("zk-digest-data").toFile();
+    File logDir = Files.createTempDirectory("zk-digest-log").toFile();
+    ZooKeeperServer server = null;
+    NIOServerCnxnFactory factory = null;
+    try {
+      Configuration.setConfiguration(digestJaasConfiguration(clientPassword));
+      if (fipsMode != null) {
+        System.setProperty("zookeeper.fips-mode", fipsMode);
+      }
+      String zkAddress = ZkTestBase.ZK_ADDR;
+      if (!"none".equals(serverSasl)) {
+        System.setProperty("zookeeper.authProvider.1", SASLAuthenticationProvider.class.getName());
+        ProviderRegistry.reset();
+        System.setProperty("zookeeper.sessionRequireClientSASLAuth",
+            String.valueOf("required".equals(serverSasl)));
+
+        int port = TestHelper.getRandomPort();
+        server = new ZooKeeperServer(dataDir, logDir, 2000);
+        factory = new NIOServerCnxnFactory();
+        factory.configure(new InetSocketAddress(port), 0);
+        factory.startup(server);
+        zkAddress = "localhost:" + port;
+      }
+
+      ZkClient.Builder builder = new ZkClient.Builder();
+      builder.setZkServer(zkAddress)
+          .setConnectionTimeout(connectionTimeoutMs)
+          .setMonitorRootPathOnly(false);
+      long start = System.nanoTime();
+      try {
+        _zkClient = builder.build();
+        Assert.fail("connect() should fail when SASL authentication fails: " + scenario);
+      } catch (ZkTimeoutException e) {
+        Assert.fail("connect() reported a timeout and not an authentication failure: " + scenario,
+            e);
+      } catch (ZkException e) {
+        long elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start);
+        Assert.assertTrue(e.getCause() instanceof KeeperException.AuthFailedException,
+            "The cause should be AuthFailedException, as it is for the first operation of a "
+                + "client that connected: " + scenario + ", got " + e.getCause());
+        Assert.assertTrue(e.getMessage().toLowerCase().contains("authentication"),
+            "The message should name authentication: " + e.getMessage());
+        Assert.assertTrue(elapsedMs < connectionTimeoutMs / 2,
+            "connect() should fail as soon as the handle is AUTH_FAILED, not after the "
+                + "connection timeout; it took " + elapsedMs + " ms: " + scenario);
+      }
+    } finally {
+      if (factory != null) {
+        factory.shutdown();
+      }
+      if (server != null) {
+        server.shutdown(true);
+      }
+      System.clearProperty("zookeeper.authProvider.1");
+      System.clearProperty("zookeeper.sessionRequireClientSASLAuth");
+      System.clearProperty("zookeeper.fips-mode");
+      ProviderRegistry.reset();
+      FileUtils.deleteQuietly(dataDir);
+      FileUtils.deleteQuietly(logDir);
+    }
+  }
+
   /**
    * When ZooKeeper cannot set up its SASL client, here because the login fails, it connects
    * without SASL to a server that allows it, and the session is usable. The connection state then
@@ -283,6 +369,13 @@ public class TestZkClientSasl extends ZkTestBase {
    * JAAS configuration with a DIGEST user on the server side and the same user on the client side
    */
   private static Configuration digestJaasConfiguration() {
+    return digestJaasConfiguration("secret");
+  }
+
+  /**
+   * Same as above, with the given password on the client side, so it can differ from the server's
+   */
+  private static Configuration digestJaasConfiguration(String clientPassword) {
     return new Configuration() {
       @Override
       public AppConfigurationEntry[] getAppConfigurationEntry(String name) {
@@ -291,7 +384,7 @@ public class TestZkClientSasl extends ZkTestBase {
           options.put("user_helix", "secret");
         } else if (ZKClientConfig.LOGIN_CONTEXT_NAME_KEY_DEFAULT.equals(name)) {
           options.put("username", "helix");
-          options.put("password", "secret");
+          options.put("password", clientPassword);
         } else {
           return null;
         }

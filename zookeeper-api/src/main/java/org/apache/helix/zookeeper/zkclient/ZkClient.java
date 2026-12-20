@@ -2167,8 +2167,20 @@ public class ZkClient implements Watcher {
   }
 
   public boolean waitUntilConnected(long time, TimeUnit timeUnit) throws ZkInterruptedException {
+    return waitUntilConnected(time, timeUnit, false);
+  }
+
+  /**
+   * @param failOnAuthFailed if true, throws a {@link ZkException} as soon as the ZooKeeper handle is
+   *          in AUTH_FAILED, instead of waiting for the timeout. Only connect() asks for this: a
+   *          caller of the public method may retry in a loop when it returns false.
+   */
+  private boolean waitUntilConnected(long time, TimeUnit timeUnit, boolean failOnAuthFailed)
+      throws ZkInterruptedException {
+    BooleanSupplier authFailed = failOnAuthFailed ? this::isZkHandleAuthFailed : () -> false;
     if (!isSaslAuthEnabled()) {
-      return waitForKeeperState(KeeperState.SyncConnected, time, timeUnit);
+      return waitForKeeperState(KeeperState.SyncConnected,
+          () -> _currentState == KeeperState.SyncConnected, authFailed, time, timeUnit);
     }
 
     // With SASL the state ends at SaslAuthenticated and does not go back to SyncConnected. It can
@@ -2178,16 +2190,17 @@ public class ZkClient implements Watcher {
     return waitForKeeperState(KeeperState.SaslAuthenticated,
         () -> _currentState == KeeperState.SaslAuthenticated
             || (_currentState == KeeperState.SyncConnected && isSaslNotPending()),
-        time, timeUnit);
+        authFailed, time, timeUnit);
   }
 
   public boolean waitForKeeperState(KeeperState keeperState, long time, TimeUnit timeUnit)
       throws ZkInterruptedException {
-    return waitForKeeperState(keeperState, () -> _currentState == keeperState, time, timeUnit);
+    return waitForKeeperState(keeperState, () -> _currentState == keeperState, () -> false, time,
+        timeUnit);
   }
 
-  private boolean waitForKeeperState(KeeperState keeperState, BooleanSupplier reached, long time,
-      TimeUnit timeUnit) throws ZkInterruptedException {
+  private boolean waitForKeeperState(KeeperState keeperState, BooleanSupplier reached,
+      BooleanSupplier authFailed, long time, TimeUnit timeUnit) throws ZkInterruptedException {
     validateCurrentThread();
     Date timeout = new Date(System.currentTimeMillis() + timeUnit.toMillis(time));
 
@@ -2195,7 +2208,13 @@ public class ZkClient implements Watcher {
     acquireEventLock();
     try {
       boolean stillWaiting = true;
-      while (!reached.getAsBoolean()) {
+      while (true) {
+        if (authFailed.getAsBoolean()) {
+          throw authenticationFailure();
+        }
+        if (reached.getAsBoolean()) {
+          break;
+        }
         if (!stillWaiting) {
           return false;
         }
@@ -2948,6 +2967,9 @@ public class ZkClient implements Watcher {
    *           if the connection timed out due to thread interruption
    * @throws ZkTimeoutException
    *           if the connection timed out
+   * @throws ZkException
+   *           if SASL authentication failed: the cause is a
+   *           {@link KeeperException.AuthFailedException}
    * @throws IllegalStateException
    *           if the connection timed out due to thread interruption
    */
@@ -2984,7 +3006,7 @@ public class ZkClient implements Watcher {
       if (isManagingZkConnection()) {
         zkConnection.connect(watcher);
         LOG.debug("zkclient{} Awaiting connection to Zookeeper server", _uid);
-        if (!waitUntilConnected(maxMsToWaitUntilConnected, TimeUnit.MILLISECONDS)) {
+        if (!waitUntilConnected(maxMsToWaitUntilConnected, TimeUnit.MILLISECONDS, true)) {
           throw new ZkTimeoutException("Unable to connect to zookeeper server within timeout: " + maxMsToWaitUntilConnected);
         }
       } else {
@@ -3575,5 +3597,22 @@ public class ZkClient implements Watcher {
       LOG.warn("zkclient {}, Failed to determine if SASL is enabled, assuming false", _uid, e);
       return false; // Safe default - fall back to non-SASL behavior
     }
+  }
+
+  /**
+   * Checks the state of the ZooKeeper handle itself, not {@code _currentState}: when ZooKeeper has
+   * no SASL client to report with, it delivers the authentication failure with a null KeeperState.
+   * A handle in AUTH_FAILED never recovers, because the handle is only recreated on Expired.
+   */
+  private boolean isZkHandleAuthFailed() {
+    IZkConnection connection = getConnection();
+    return connection != null && connection.getZookeeperState() == ZooKeeper.States.AUTH_FAILED;
+  }
+
+  private ZkException authenticationFailure() {
+    String servers = getConnection() == null ? "" : getConnection().getServers();
+    return new ZkException("Authentication to the ZooKeeper server " + servers
+        + " failed, so the client cannot be used. Check the SASL (JAAS) configuration.",
+        new KeeperException.AuthFailedException());
   }
 }

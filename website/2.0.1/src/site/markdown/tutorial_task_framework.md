@@ -392,3 +392,31 @@ Please refer to following links.
 
 * [Job Monitor](./Metrics.html#MBean_JobMonitor)
 * [Workflow Monitor](./Metrics.html#MBean_WorkflowMonitor)
+
+### Custom task assignment calculators
+
+A job can select a custom `TaskAssignmentCalculator` with
+`JobConfig.Builder.setTaskAssignmentCalculatorClassName` or the
+`taskAssignmentCalculatorClassName` field in a YAML job definition. For example:
+
+```java
+JobConfig.Builder job = new JobConfig.Builder()
+    .setWorkflow("workflow")
+    .setCommand("myCommand")
+    .setNumberOfTasks(10)
+    .setTaskAssignmentCalculatorClassName("com.example.PreferredInstanceCalculator");
+```
+
+The class must be available on every controller's classpath and have a public
+constructor accepting an `AssignableInstanceManager`. Helix creates a new
+calculator for each scheduling pass. The implementation must honor the supplied
+eligible instances and partitions, and should use the manager to enforce task
+quotas. It can use the task and job configuration to prefer an instance and
+choose another eligible instance when the preferred one is unavailable.
+The implementation is responsible for targeted-job semantics if used with a
+target resource. Only trusted job administrators should configure calculator
+classes, since the controller loads and executes their code.
+
+Without this setting, generic and targeted jobs retain their existing
+calculators. An invalid class or constructor causes scheduling to report an
+error; Helix does not silently select a different placement policy.

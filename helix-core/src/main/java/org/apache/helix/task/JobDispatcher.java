@@ -30,12 +30,14 @@ import java.util.TreeMap;
 import java.util.TreeSet;
 
 import com.google.common.collect.ImmutableMap;
+import org.apache.helix.HelixException;
 import org.apache.helix.controller.dataproviders.WorkflowControllerDataProvider;
 import org.apache.helix.controller.stages.CurrentStateOutput;
 import org.apache.helix.model.Message;
 import org.apache.helix.model.Partition;
 import org.apache.helix.model.ResourceAssignment;
 import org.apache.helix.task.assigner.ThreadCountBasedTaskAssigner;
+import org.apache.helix.util.HelixUtil;
 import org.apache.helix.util.RebalanceUtil;
 import org.apache.helix.zookeeper.datamodel.ZNRecord;
 import org.slf4j.Logger;
@@ -525,7 +527,21 @@ public class JobDispatcher extends AbstractTaskDispatcher {
    */
   private TaskAssignmentCalculator getAssignmentCalculator(JobConfig jobConfig,
       WorkflowControllerDataProvider cache) {
-    AssignableInstanceManager assignableInstanceManager = cache.getAssignableInstanceManager();
+    return createTaskAssignmentCalculator(jobConfig, cache.getAssignableInstanceManager());
+  }
+
+  static TaskAssignmentCalculator createTaskAssignmentCalculator(JobConfig jobConfig,
+      AssignableInstanceManager assignableInstanceManager) {
+    String className = jobConfig.getTaskAssignmentCalculatorClassName();
+    if (className != null) {
+      try {
+        return HelixUtil.loadClass(JobDispatcher.class, className)
+            .asSubclass(TaskAssignmentCalculator.class)
+            .getConstructor(AssignableInstanceManager.class).newInstance(assignableInstanceManager);
+      } catch (ReflectiveOperationException | ClassCastException | SecurityException e) {
+        throw new HelixException("Cannot create task assignment calculator " + className, e);
+      }
+    }
     if (TaskUtil.isGenericTaskJob(jobConfig)) {
       return new ThreadCountBasedTaskAssignmentCalculator(new ThreadCountBasedTaskAssigner(),
           assignableInstanceManager);

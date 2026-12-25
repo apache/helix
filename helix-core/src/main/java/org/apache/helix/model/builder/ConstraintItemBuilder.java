@@ -19,6 +19,7 @@ package org.apache.helix.model.builder;
  * under the License.
  */
 
+import java.util.Locale;
 import java.util.Map;
 import java.util.TreeMap;
 
@@ -44,7 +45,7 @@ public class ConstraintItemBuilder {
   public ConstraintItemBuilder addConstraintAttribute(String attribute, String value) {
     // make sure constraint attribute is valid
     try {
-      ConstraintAttribute attr = ConstraintAttribute.valueOf(attribute.toUpperCase());
+      ConstraintAttribute attr = ConstraintAttribute.valueOf(attribute.toUpperCase(Locale.ROOT));
 
       if (attr == ConstraintAttribute.CONSTRAINT_VALUE) {
         // make sure constraint-value is valid

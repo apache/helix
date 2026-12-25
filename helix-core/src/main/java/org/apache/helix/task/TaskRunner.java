@@ -28,6 +28,7 @@ import org.apache.helix.PropertyKey;
 import org.apache.helix.SystemPropertyKeys;
 import org.apache.helix.model.CurrentState;
 import org.apache.helix.model.LiveInstance;
+import org.apache.helix.manager.zk.ZKHelixManager;
 import org.apache.helix.util.HelixUtil;
 import org.apache.helix.zookeeper.api.client.HelixZkClient;
 import org.apache.helix.zookeeper.zkclient.exception.ZkInterruptedException;
@@ -69,7 +70,7 @@ public class TaskRunner implements Runnable {
   public TaskRunner(Task task, String taskName, String taskPartition, String instance,
       HelixManager manager, String sessionId, TaskStateModel stateModel) {
     this(task, taskName, taskPartition, instance, manager, sessionId, stateModel,
-        defaultStateUpdateRetryDurationMs());
+        defaultStateUpdateRetryDurationMs(manager));
   }
 
   TaskRunner(Task task, String taskName, String taskPartition, String instance,
@@ -203,14 +204,11 @@ public class TaskRunner implements Runnable {
    */
   private void updateCurrentState(TaskPartitionState state) {
     StateUpdateAccess access = getDataAccessorForCurrentSession();
-    if (access.staleSession) {
+    if (access.accessor == null) {
       return;
     }
     synchronized (_stateModel) {
       _stateModel.updateState(state.name());
-      if (access.accessor == null) {
-        return;
-      }
       if (!setZKCurrentState(access.accessor, _instance, _sessionId, _taskName, _taskPartition, state)) {
         LOG.error(String.format(
             "Failed to set the requested state to %s for instance %s, session id %s, task partition %s.",
@@ -221,9 +219,9 @@ public class TaskRunner implements Runnable {
 
   /**
    * Gets an accessor for this task's session, retrying transient connection failures. A confirmed
-   * stale session must not update its state model because the new session's reset takes over. When
-   * ZK remains unavailable, the in-memory state is still advanced so Helix can publish it later
-   * through its state-model/current-state mismatch handling. The deadline is checked between
+   * stale session must not update its state model because the new session's reset takes over.
+   * When ZK remains unavailable, the terminal update is lost. Leaving the state model unchanged
+   * allows subsequent transitions from the persisted state to be processed. The deadline is checked between
    * attempts; a single accessor request may itself block for the configured connected-wait timeout,
    * so the total time can exceed the retry duration by that wait.
    */
@@ -234,7 +232,8 @@ public class TaskRunner implements Runnable {
       try {
         HelixDataAccessor accessor = _manager.getHelixDataAccessor();
         LiveInstance liveInstance = accessor.getProperty(accessor.keyBuilder().liveInstance(_instance));
-        if (liveInstance == null || !_sessionId.equals(liveInstance.getEphemeralOwner())) {
+        if (!_sessionId.equals(_manager.getSessionId()) || liveInstance == null
+            || !_sessionId.equals(liveInstance.getEphemeralOwner())) {
           LOG.warn("Skipping stale state update for task {} in session {} because the live instance "
                   + "is missing or belongs to another session.", _taskPartition, _sessionId);
           return StateUpdateAccess.staleSession();
@@ -274,10 +273,14 @@ public class TaskRunner implements Runnable {
     }
   }
 
-  private static long defaultStateUpdateRetryDurationMs() {
+  private static long defaultStateUpdateRetryDurationMs(HelixManager manager) {
     int sessionTimeoutMs = HelixUtil.getSystemPropertyAsInt(SystemPropertyKeys.ZK_SESSION_TIMEOUT,
         HelixZkClient.DEFAULT_SESSION_TIMEOUT);
-    return (long) sessionTimeoutMs + STATE_UPDATE_RETRY_DEADLINE_MARGIN_MS;
+    if (manager instanceof ZKHelixManager
+        && ((ZKHelixManager) manager).getRealmAwareZkConnectionConfig() != null) {
+      sessionTimeoutMs = ((ZKHelixManager) manager).getRealmAwareZkConnectionConfig().getSessionTimeout();
+    }
+    return Math.max(0L, 2L * sessionTimeoutMs);
   }
 
   private static class StateUpdateAccess {

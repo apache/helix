@@ -185,9 +185,22 @@ public class JobDispatcher extends AbstractTaskDispatcher {
     }
 
     Set<Integer> partitionsToDrop = new TreeSet<>();
-    ResourceAssignment newAssignment =
-        computeResourceMapping(jobName, workflowCfg, jobCfg, jobState, jobTgtState, liveInstances,
-            currStateOutput, workflowCtx, jobCtx, partitionsToDrop, _dataProvider);
+    ResourceAssignment newAssignment;
+    try {
+      newAssignment =
+          computeResourceMapping(jobName, workflowCfg, jobCfg, jobState, jobTgtState, liveInstances,
+              currStateOutput, workflowCtx, jobCtx, partitionsToDrop, _dataProvider);
+    } catch (RuntimeException | LinkageError e) {
+      if (jobCfg.getTaskAssignmentCalculatorClassName() == null) {
+        throw e;
+      }
+      String failureMsg = "Custom task assignment failed for job " + jobName + ": " + e;
+      LOG.error(failureMsg, e);
+      jobCtx.setInfo(failureMsg);
+      failJob(jobName, workflowCtx, jobCtx, workflowCfg, _dataProvider.getJobConfigMap(), _dataProvider);
+      markAllPartitionsError(jobCtx);
+      newAssignment = new ResourceAssignment(jobName);
+    }
 
     // Update Workflow and Job context in data cache and ZK.
     _dataProvider.updateJobContext(jobName, jobCtx);
@@ -538,7 +551,7 @@ public class JobDispatcher extends AbstractTaskDispatcher {
         return HelixUtil.loadClass(JobDispatcher.class, className)
             .asSubclass(TaskAssignmentCalculator.class)
             .getConstructor(AssignableInstanceManager.class).newInstance(assignableInstanceManager);
-      } catch (ReflectiveOperationException | ClassCastException | SecurityException e) {
+      } catch (ReflectiveOperationException | ClassCastException | SecurityException | LinkageError e) {
         throw new HelixException("Cannot create task assignment calculator " + className, e);
       }
     }

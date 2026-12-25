@@ -29,6 +29,8 @@ import java.util.SortedSet;
 import java.util.TreeSet;
 
 import org.apache.helix.HelixException;
+import org.apache.helix.task.assigner.TaskAssignResult;
+import org.mockito.Mockito;
 import org.apache.helix.controller.stages.CurrentStateOutput;
 import org.apache.helix.model.IdealState;
 import org.apache.helix.zookeeper.datamodel.ZNRecord;
@@ -37,6 +39,40 @@ import org.testng.Assert;
 import org.testng.annotations.Test;
 
 public class TestCustomTaskAssignmentCalculator {
+  public static class BrokenCalculator extends CustomCalculator {
+    static {
+      if (Boolean.parseBoolean("true")) {
+        throw new IllegalStateException("initialization failed");
+      }
+    }
+
+    public BrokenCalculator(AssignableInstanceManager manager) {
+      super(manager);
+    }
+  }
+
+  @Test
+  public void testCalculatorInitializationFailureIsReported() {
+    JobConfig config = newJob().setTaskAssignmentCalculatorClassName(BrokenCalculator.class.getName()).build();
+    try {
+      JobDispatcher.createTaskAssignmentCalculator(config, new AssignableInstanceManager());
+      Assert.fail("Expected calculator initialization to fail");
+    } catch (HelixException expected) {
+      Assert.assertNotNull(expected.getCause());
+    }
+  }
+
+  @Test
+  public void testTargetedRemovedPartitionsUseCalculatedPartitions() {
+    JobConfig config = Mockito.mock(JobConfig.class);
+    JobContext context = Mockito.mock(JobContext.class);
+    Mockito.when(config.getTargetResource()).thenReturn("resource");
+    Mockito.when(context.getPartitionSet()).thenReturn(new java.util.HashSet<>(Arrays.asList(0, 1)));
+    TaskAssignmentCalculator calculator = new CustomCalculator(new AssignableInstanceManager());
+    Assert.assertEquals(calculator.getRemovedPartitions(config, context, Collections.singleton(0)),
+        Collections.singleton(1));
+  }
+
   public static class CustomCalculator extends GenericTaskAssignmentCalculator {
     final AssignableInstanceManager manager;
 
@@ -57,7 +93,11 @@ public class TestCustomTaskAssignmentCalculator {
         String taskId = jobContext.getTaskIdForPartition(partition);
         String preferred = jobConfig.getTaskConfig(taskId).getConfigMap().get("preferred");
         String instance = instances.contains(preferred) ? preferred : Collections.min(instances);
-        result.computeIfAbsent(instance, key -> new TreeSet<>()).add(partition);
+        TaskAssignResult assignment = manager.tryAssign(instance, jobConfig.getTaskConfig(taskId), "DEFAULT");
+        if (assignment.isSuccessful()) {
+          manager.assign(instance, assignment);
+          result.computeIfAbsent(instance, key -> new TreeSet<>()).add(partition);
+        }
       }
       return result;
     }
@@ -96,8 +136,11 @@ public class TestCustomTaskAssignmentCalculator {
         .setTaskAssignmentCalculatorClassName(CustomCalculator.class.getName()).build();
     JobContext context = new JobContext(new ZNRecord("job"));
     context.setTaskIdForPartition(0, "task");
-    TaskAssignmentCalculator calculator = JobDispatcher.createTaskAssignmentCalculator(config,
-        new AssignableInstanceManager());
+    AssignableInstanceManager manager = Mockito.mock(AssignableInstanceManager.class);
+    TaskAssignResult assignment = Mockito.mock(TaskAssignResult.class);
+    Mockito.when(assignment.isSuccessful()).thenReturn(true);
+    Mockito.when(manager.tryAssign(Mockito.anyString(), Mockito.any(), Mockito.anyString())).thenReturn(assignment);
+    TaskAssignmentCalculator calculator = JobDispatcher.createTaskAssignmentCalculator(config, manager);
     Set<Integer> partitions = Collections.singleton(0);
     Map<String, SortedSet<Integer>> preferred = calculator.getTaskAssignment(null,
         Arrays.asList("instance-1", "instance-2"), config, context, null, null, partitions, null);

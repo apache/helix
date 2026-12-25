@@ -31,6 +31,11 @@ import org.apache.helix.model.IdealState;
 import org.apache.helix.model.ResourceAssignment;
 import org.apache.helix.task.assigner.AssignableInstance;
 
+/**
+ * Custom calculators must reserve each returned task using the supplied instance manager.
+ * Return only successful assignments after calling assign on the result of tryAssign.
+ * The dispatcher may release returned assignments that it cannot schedule.
+ */
 public abstract class TaskAssignmentCalculator {
   /**
    * Get all the partitions/tasks that belong to this job.
@@ -113,6 +118,11 @@ public abstract class TaskAssignmentCalculator {
       Set<Integer> allPartitions) {
     // Get all partitions existed in the context
     Set<Integer> deletedPartitions = new HashSet<>();
+    if (jobConfig.getTargetResource() != null) {
+      deletedPartitions.addAll(jobContext.getPartitionSet());
+      deletedPartitions.removeAll(allPartitions);
+      return deletedPartitions;
+    }
     // Check whether the tasks have been deleted from jobConfig
     for (Integer partition : jobContext.getPartitionSet()) {
       String partitionID = jobContext.getTaskIdForPartition(partition);

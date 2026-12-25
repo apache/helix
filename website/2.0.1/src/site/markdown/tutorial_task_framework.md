@@ -411,7 +411,7 @@ The class must be available on every controller's classpath and have a public
 constructor accepting an `AssignableInstanceManager`. Helix creates a new
 calculator for each scheduling pass. The implementation must honor the supplied
 eligible instances and partitions, and should use the manager to enforce task
-quotas. It can use the task and job configuration to prefer an instance and
+quotas. It must call `tryAssign` and then `assign` for each successful reservation before returning it. The dispatcher may release returned assignments. It can use the task and job configuration to prefer an instance and
 choose another eligible instance when the preferred one is unavailable.
 The implementation is responsible for targeted-job semantics if used with a
 target resource. Only trusted job administrators should configure calculator

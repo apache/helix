@@ -93,7 +93,8 @@ public class TestCustomTaskAssignmentCalculator {
         String taskId = jobContext.getTaskIdForPartition(partition);
         String preferred = jobConfig.getTaskConfig(taskId).getConfigMap().get("preferred");
         String instance = instances.contains(preferred) ? preferred : Collections.min(instances);
-        TaskAssignResult assignment = manager.tryAssign(instance, jobConfig.getTaskConfig(taskId), "DEFAULT");
+        String quotaType = TaskAssignmentCalculator.getQuotaType(workflowConfig, jobConfig);
+        TaskAssignResult assignment = manager.tryAssign(instance, jobConfig.getTaskConfig(taskId), quotaType);
         if (assignment.isSuccessful()) {
           manager.assign(instance, assignment);
           result.computeIfAbsent(instance, key -> new TreeSet<>()).add(partition);
@@ -133,6 +134,7 @@ public class TestCustomTaskAssignmentCalculator {
     taskProperties.put("preferred", "instance-2");
     TaskConfig task = new TaskConfig("command", taskProperties, "task", null);
     JobConfig config = newJob().addTaskConfigs(Collections.singletonList(task))
+        .setJobType("job-type")
         .setTaskAssignmentCalculatorClassName(CustomCalculator.class.getName()).build();
     JobContext context = new JobContext(new ZNRecord("job"));
     context.setTaskIdForPartition(0, "task");
@@ -140,16 +142,20 @@ public class TestCustomTaskAssignmentCalculator {
     TaskAssignResult assignment = Mockito.mock(TaskAssignResult.class);
     Mockito.when(assignment.isSuccessful()).thenReturn(true);
     Mockito.when(manager.tryAssign(Mockito.anyString(), Mockito.any(), Mockito.anyString())).thenReturn(assignment);
+    WorkflowConfig workflow = Mockito.mock(WorkflowConfig.class);
+    Mockito.when(workflow.getWorkflowType()).thenReturn("workflow-type");
     TaskAssignmentCalculator calculator = JobDispatcher.createTaskAssignmentCalculator(config, manager);
     Set<Integer> partitions = Collections.singleton(0);
     Map<String, SortedSet<Integer>> preferred = calculator.getTaskAssignment(null,
-        Arrays.asList("instance-1", "instance-2"), config, context, null, null, partitions, null);
+        Arrays.asList("instance-1", "instance-2"), config, context, workflow, null, partitions, null);
     Assert.assertEquals(preferred.get("instance-2"), new TreeSet<>(partitions));
     Map<String, SortedSet<Integer>> fallback = calculator.getTaskAssignment(null,
-        Collections.singletonList("instance-1"), config, context, null, null, partitions, null);
+        Collections.singletonList("instance-1"), config, context, workflow, null, partitions, null);
     Assert.assertEquals(fallback.get("instance-1"), new TreeSet<>(partitions));
     Assert.assertTrue(calculator.getTaskAssignment(null, Collections.emptyList(), config, context,
         null, null, partitions, null).isEmpty());
+    Mockito.verify(manager, Mockito.times(2)).tryAssign(Mockito.anyString(),
+        Mockito.any(TaskConfig.class), Mockito.eq("workflow-type"));
   }
 
   @Test

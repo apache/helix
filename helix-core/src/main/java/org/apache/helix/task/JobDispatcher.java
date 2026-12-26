@@ -190,7 +190,7 @@ public class JobDispatcher extends AbstractTaskDispatcher {
       newAssignment =
           computeResourceMapping(jobName, workflowCfg, jobCfg, jobState, jobTgtState, liveInstances,
               currStateOutput, workflowCtx, jobCtx, partitionsToDrop, _dataProvider);
-    } catch (RuntimeException | LinkageError e) {
+    } catch (TaskAssignmentCalculator.CalculatorException e) {
       if (jobCfg.getTaskAssignmentCalculatorClassName() == null) {
         throw e;
       }
@@ -199,7 +199,7 @@ public class JobDispatcher extends AbstractTaskDispatcher {
       jobCtx.setInfo(failureMsg);
       failJob(jobName, workflowCtx, jobCtx, workflowCfg, _dataProvider.getJobConfigMap(), _dataProvider);
       markAllPartitionsError(jobCtx);
-      newAssignment = new ResourceAssignment(jobName);
+      newAssignment = buildEmptyAssignment(jobName, currStateOutput);
     }
 
     // Update Workflow and Job context in data cache and ZK.
@@ -230,13 +230,16 @@ public class JobDispatcher extends AbstractTaskDispatcher {
         getExcludedInstances(jobResource, workflowConfig, workflowCtx, cache);
 
     // Process all the current assignments of tasks.
-    TaskAssignmentCalculator taskAssignmentCal = getAssignmentCalculator(jobCfg, cache);
-    Set<Integer> allPartitions = taskAssignmentCal.getAllTaskPartitions(jobCfg, jobCtx,
-        workflowConfig, workflowCtx, cache.getIdealStates());
+    TaskAssignmentCalculator taskAssignmentCal = TaskAssignmentCalculator.callCalculator(
+        () -> getAssignmentCalculator(jobCfg, cache));
+    Set<Integer> allPartitions = TaskAssignmentCalculator.callCalculator(
+        () -> taskAssignmentCal.getAllTaskPartitions(jobCfg, jobCtx, workflowConfig, workflowCtx,
+            cache.getIdealStates()));
 
     // Find the tasks that should be dropped either because task has been removed from config in
     // generic jobs or target partition IS does not have the target partition anymore
-    Set<Integer> removedPartitions = taskAssignmentCal.getRemovedPartitions(jobCfg, jobCtx, allPartitions);
+    Set<Integer> removedPartitions = TaskAssignmentCalculator.callCalculator(
+        () -> taskAssignmentCal.getRemovedPartitions(jobCfg, jobCtx, allPartitions));
 
     if (allPartitions == null || allPartitions.isEmpty()) {
       // Empty target partitions, mark the job as FAILED.

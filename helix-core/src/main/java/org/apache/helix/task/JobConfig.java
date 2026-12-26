@@ -722,7 +722,9 @@ public class JobConfig extends ResourceConfig {
     /**
      * Select a custom calculator for this job. The class must be on the controller classpath and
      * expose a public constructor accepting an {@code AssignableInstanceManager}. A new instance
-     * is created for each scheduling pass. Pass null to use the default calculator.
+     * is created for each scheduling pass. Custom calculators must reserve each returned task
+     * with the quota type from {@link TaskAssignmentCalculator#getQuotaType(WorkflowConfig,
+     * JobConfig)} before returning it. Pass null to use the default calculator.
      */
     public Builder setTaskAssignmentCalculatorClassName(String className) {
       _taskAssignmentCalculatorClassName = className;

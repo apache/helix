@@ -44,6 +44,29 @@ import static org.mockito.Mockito.when;
 
 public class TestTaskRunner {
   @Test(timeOut = 5000)
+  public void testCancelAndTimeoutAfterTaskReturnsDoNotInterruptStateUpdate() {
+    HelixManager manager = mock(HelixManager.class);
+    when(manager.getSessionId()).thenReturn(SESSION_ID);
+    HelixDataAccessor accessor = mockAccessor(SESSION_ID);
+    Task task = mock(Task.class);
+    when(task.run()).thenReturn(new TaskResult(TaskResult.Status.COMPLETED, "done"));
+    TaskRunner runner = new TaskRunner(task, "job", "job_0", "instance", manager,
+        SESSION_ID, mock(TaskStateModel.class));
+    when(manager.getHelixDataAccessor()).thenAnswer(invocation -> {
+      runner.cancel();
+      runner.timeout();
+      return accessor;
+    });
+    runner.run();
+    verify(task, never()).cancel();
+    verifyCompletedStateWasWritten(accessor);
+  }
+
+
+  private static final String SESSION_ID = "1a2b3c";
+  private static final String NEW_SESSION_ID = "2b3c4d";
+
+  @Test(timeOut = 5000)
   public void testManagerSessionChangedBeforeLiveInstanceOwner() {
     HelixManager manager = mock(HelixManager.class);
     when(manager.getSessionId()).thenReturn(NEW_SESSION_ID);
@@ -57,9 +80,6 @@ public class TestTaskRunner {
     verify(stateModel, never()).updateState(anyString());
     verify(accessor, never()).updateProperty(any(PropertyKey.class), any(CurrentState.class));
   }
-
-  private static final String SESSION_ID = "1a2b3c";
-  private static final String NEW_SESSION_ID = "2b3c4d";
 
   @Test(timeOut = 5000)
   public void testRetriesTerminalStateUpdateAfterTemporaryDisconnect() {
@@ -161,7 +181,7 @@ public class TestTaskRunner {
   }
 
   @Test(timeOut = 5000)
-  public void testUpdatesInMemoryStateAfterAccessorFailureWhileManagerIsShuttingDown() {
+  public void testSkipsStateUpdateAfterAccessorFailureWhileExecutorIsShutDown() {
     HelixManager manager = mock(HelixManager.class);
     when(manager.getSessionId()).thenReturn(SESSION_ID);
     when(manager.getHelixDataAccessor()).thenThrow(new HelixException("not connected"));
@@ -178,7 +198,7 @@ public class TestTaskRunner {
   }
 
   @Test(timeOut = 5000)
-  public void testUpdatesInMemoryStateWhenInterruptedDuringBackoff() throws InterruptedException {
+  public void testSkipsStateUpdateWhenInterruptedDuringBackoff() throws InterruptedException {
     HelixManager manager = mock(HelixManager.class);
     when(manager.getSessionId()).thenReturn(SESSION_ID);
     CountDownLatch accessorAttempted = new CountDownLatch(1);

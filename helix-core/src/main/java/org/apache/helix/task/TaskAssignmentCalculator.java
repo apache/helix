@@ -25,13 +25,36 @@ import java.util.HashSet;
 import java.util.Map;
 import java.util.Set;
 import java.util.SortedSet;
+import java.util.function.Supplier;
 
 import org.apache.helix.controller.stages.CurrentStateOutput;
 import org.apache.helix.model.IdealState;
 import org.apache.helix.model.ResourceAssignment;
 import org.apache.helix.task.assigner.AssignableInstance;
 
+/**
+ * Custom calculators must reserve each returned task using the supplied instance manager and the
+ * quota type from {@link #getQuotaType(WorkflowConfig, JobConfig)}. Return only successful
+ * assignments after calling assign on the result of tryAssign. The dispatcher may release returned
+ * assignments that it cannot schedule.
+ */
 public abstract class TaskAssignmentCalculator {
+  static final class CalculatorException extends RuntimeException {
+    CalculatorException(Throwable cause) {
+      super(cause);
+    }
+  }
+
+  static <T> T callCalculator(Supplier<T> call) {
+    try {
+      return call.get();
+    } catch (VirtualMachineError | ThreadDeath fatal) {
+      throw fatal;
+    } catch (Throwable failure) {
+      throw new CalculatorException(failure);
+    }
+  }
+
   /**
    * Get all the partitions/tasks that belong to this job.
    * @param jobCfg the task configuration
@@ -113,6 +136,11 @@ public abstract class TaskAssignmentCalculator {
       Set<Integer> allPartitions) {
     // Get all partitions existed in the context
     Set<Integer> deletedPartitions = new HashSet<>();
+    if (jobConfig.getTargetResource() != null) {
+      deletedPartitions.addAll(jobContext.getPartitionSet());
+      deletedPartitions.removeAll(allPartitions);
+      return deletedPartitions;
+    }
     // Check whether the tasks have been deleted from jobConfig
     for (Integer partition : jobContext.getPartitionSet()) {
       String partitionID = jobContext.getTaskIdForPartition(partition);

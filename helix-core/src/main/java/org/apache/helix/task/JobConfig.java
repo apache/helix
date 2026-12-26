@@ -60,6 +60,9 @@ public class JobConfig extends ResourceConfig {
      * The assignment strategy of this job
      */
     AssignmentStrategy,
+
+    /** Fully qualified class name of a custom task assignment calculator. */
+    TaskAssignmentCalculatorClassName,
     /**
      * The name of the target resource.
      */
@@ -197,6 +200,10 @@ public class JobConfig extends ResourceConfig {
         jobConfig.getJobType(), jobConfig.getInstanceGroupTag(), jobConfig.getExecutionDelay(),
         jobConfig.getExecutionStart(), jobId, jobConfig.getExpiry(),
         jobConfig.getTerminalStateExpiry(), jobConfig.isRebalanceRunningTask());
+    if (jobConfig.getTaskAssignmentCalculatorClassName() != null) {
+      putSimpleConfig(JobConfigProperty.TaskAssignmentCalculatorClassName.name(),
+          jobConfig.getTaskAssignmentCalculatorClassName());
+    }
   }
 
   private JobConfig(String workflow, String targetResource, List<String> targetPartitions,
@@ -412,6 +419,11 @@ public class JobConfig extends ResourceConfig {
     return getSimpleConfigs();
   }
 
+  /** Returns the custom calculator class name, or null to use the default. */
+  public String getTaskAssignmentCalculatorClassName() {
+    return getSimpleConfig(JobConfigProperty.TaskAssignmentCalculatorClassName.name());
+  }
+
   /**
    * Returns the job type for this job. This type will be used as a quota type for quota-based
    * scheduling.
@@ -452,6 +464,7 @@ public class JobConfig extends ResourceConfig {
     private String _jobId;
     private String _targetResource;
     private String _jobType;
+    private String _taskAssignmentCalculatorClassName;
     private String _instanceGroupTag;
     private List<String> _targetPartitions;
     private Set<String> _targetPartitionStates;
@@ -488,12 +501,18 @@ public class JobConfig extends ResourceConfig {
 
       validate();
 
-      return new JobConfig(_workflow, _targetResource, _targetPartitions, _targetPartitionStates,
+      JobConfig config = new JobConfig(_workflow, _targetResource, _targetPartitions,
+          _targetPartitionStates,
           _command, _commandConfig, _timeout, _timeoutPerTask, _numConcurrentTasksPerInstance,
           _maxAttemptsPerTask, _maxForcedReassignmentsPerTask, _failureThreshold, _retryDelay,
           _disableExternalView, _ignoreDependentJobFailure, _taskConfigMap, _jobType,
           _instanceGroupTag, _executionDelay, _executionStart, _jobId, _expiry,
           _terminalStateExpiry, _rebalanceRunningTask);
+      if (_taskAssignmentCalculatorClassName != null) {
+        config.putSimpleConfig(JobConfigProperty.TaskAssignmentCalculatorClassName.name(),
+            _taskAssignmentCalculatorClassName);
+      }
+      return config;
     }
 
     /**
@@ -560,6 +579,10 @@ public class JobConfig extends ResourceConfig {
       if (cfg.containsKey(JobConfigProperty.IgnoreDependentJobFailure.name())) {
         b.setIgnoreDependentJobFailure(
             Boolean.parseBoolean(cfg.get(JobConfigProperty.IgnoreDependentJobFailure.name())));
+      }
+      if (cfg.containsKey(JobConfigProperty.TaskAssignmentCalculatorClassName.name())) {
+        b.setTaskAssignmentCalculatorClassName(
+            cfg.get(JobConfigProperty.TaskAssignmentCalculatorClassName.name()));
       }
       if (cfg.containsKey(JobConfigProperty.JobType.name())) {
         b.setJobType(cfg.get(JobConfigProperty.JobType.name()));
@@ -696,6 +719,18 @@ public class JobConfig extends ResourceConfig {
       return this;
     }
 
+    /**
+     * Select a custom calculator for this job. The class must be on the controller classpath and
+     * expose a public constructor accepting an {@code AssignableInstanceManager}. A new instance
+     * is created for each scheduling pass. Custom calculators must reserve each returned task
+     * with the quota type from {@link TaskAssignmentCalculator#getQuotaType(WorkflowConfig,
+     * JobConfig)} before returning it. Pass null to use the default calculator.
+     */
+    public Builder setTaskAssignmentCalculatorClassName(String className) {
+      _taskAssignmentCalculatorClassName = className;
+      return this;
+    }
+
     public Builder setJobType(String jobType) {
       _jobType = jobType;
       return this;
@@ -727,6 +762,10 @@ public class JobConfig extends ResourceConfig {
     }
 
     private void validate() {
+      if (_taskAssignmentCalculatorClassName != null
+          && _taskAssignmentCalculatorClassName.trim().isEmpty()) {
+        throw new IllegalArgumentException("Task assignment calculator class name cannot be empty");
+      }
       if (_taskConfigMap.isEmpty() && _targetResource == null) {
         throw new IllegalArgumentException(
             String.format("Job %s, %s cannot be null", _jobId, JobConfigProperty.TargetResource));
@@ -826,6 +865,9 @@ public class JobConfig extends ResourceConfig {
           taskConfigs.add(TaskConfig.Builder.from(task));
         }
         b.addTaskConfigs(taskConfigs);
+      }
+      if (jobBean.taskAssignmentCalculatorClassName != null) {
+        b.setTaskAssignmentCalculatorClassName(jobBean.taskAssignmentCalculatorClassName);
       }
       if (jobBean.jobType != null) {
         b.setJobType(jobBean.jobType);

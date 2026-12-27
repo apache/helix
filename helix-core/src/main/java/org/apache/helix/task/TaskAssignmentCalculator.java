@@ -23,6 +23,7 @@ import java.util.Collection;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.SortedSet;
 import java.util.function.Supplier;
@@ -48,6 +49,8 @@ public abstract class TaskAssignmentCalculator {
   static <T> T callCalculator(Supplier<T> call) {
     try {
       return call.get();
+    } catch (StackOverflowError failure) {
+      throw new CalculatorException(failure);
     } catch (VirtualMachineError | ThreadDeath fatal) {
       throw fatal;
     } catch (Throwable failure) {
@@ -55,8 +58,12 @@ public abstract class TaskAssignmentCalculator {
     }
   }
 
+  static <T> T requireResult(T result, String method) {
+    return Objects.requireNonNull(result, method + " returned null");
+  }
+
   /**
-   * Get all the partitions/tasks that belong to this job.
+   * Get all the partitions/tasks that belong to this job. Must not return null.
    * @param jobCfg the task configuration
    * @param jobCtx the task context
    * @param workflowCfg the workflow configuration

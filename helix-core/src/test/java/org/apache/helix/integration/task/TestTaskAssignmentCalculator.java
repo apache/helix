@@ -71,6 +71,8 @@ import org.testng.collections.Sets;
 public class TestTaskAssignmentCalculator extends TaskTestBase {
   private static volatile CountDownLatch blockingTaskStarted;
   private static volatile CountDownLatch blockingTaskCancelled;
+  private static volatile CountDownLatch factoryEntered;
+  private static volatile CountDownLatch releaseFactory;
 
   public static class FailingAfterStartCalculator extends ThreadCountBasedTaskAssignmentCalculator {
     static final AtomicBoolean FAIL_ASSIGNMENT = new AtomicBoolean();
@@ -117,6 +119,27 @@ public class TestTaskAssignmentCalculator extends TaskTestBase {
       Map<String, TaskFactory> taskFactoryReg = new HashMap<>();
 
       taskFactoryReg.put("TaskOne", context -> new TaskOne(context, instanceName));
+      taskFactoryReg.put("DelayedTask", context -> {
+        factoryEntered.countDown();
+        try {
+          releaseFactory.await(20, TimeUnit.SECONDS);
+        } catch (InterruptedException e) {
+          Thread.currentThread().interrupt();
+        }
+        return new Task() {
+          public TaskResult run() {
+            try {
+              blockingTaskCancelled.await(20, TimeUnit.SECONDS);
+            } catch (InterruptedException e) {
+              Thread.currentThread().interrupt();
+            }
+            return new TaskResult(TaskResult.Status.CANCELED, "cancelled");
+          }
+          public void cancel() {
+            blockingTaskCancelled.countDown();
+          }
+        };
+      });
       taskFactoryReg.put("BlockingTask", context -> new Task() {
         @Override
         public TaskResult run() {
@@ -278,6 +301,34 @@ public class TestTaskAssignmentCalculator extends TaskTestBase {
     Assert.assertNotNull(_driver.getJobContext(namespacedJob));
     Assert.assertTrue(
         _driver.getJobContext(namespacedJob).getInfo().contains("Cannot create task assignment calculator"));
+  }
+
+  @Test(timeOut = 90000)
+  public void testCalculatorFailureWhileStartMessageIsPending() throws Exception {
+    factoryEntered = new CountDownLatch(1);
+    releaseFactory = new CountDownLatch(1);
+    blockingTaskCancelled = new CountDownLatch(1);
+    FailingAfterStartCalculator.FAIL_ASSIGNMENT.set(false);
+    String workflow = TestHelper.getTestMethodName();
+    JobConfig.Builder job = new JobConfig.Builder().setCommand("DelayedTask")
+        .addTaskConfigs(Lists.newArrayList(new TaskConfig("DelayedTask", new HashMap<>())))
+        .setTaskAssignmentCalculatorClassName(FailingAfterStartCalculator.class.getName());
+    try {
+      _driver.start(new Workflow.Builder(workflow).addJob("JOB", job).build());
+      Assert.assertTrue(factoryEntered.await(30, TimeUnit.SECONDS));
+      FailingAfterStartCalculator.FAIL_ASSIGNMENT.set(true);
+      _driver.resume(workflow);
+      String name = TaskUtil.getNamespacedJobName(workflow, "JOB");
+      Assert.assertTrue(TestHelper.verify(() -> _driver.getWorkflowContext(workflow) != null
+          && _driver.getWorkflowContext(workflow).getJobState(name) == TaskState.FAILING, 10000));
+      releaseFactory.countDown();
+      Assert.assertTrue(blockingTaskCancelled.await(15, TimeUnit.SECONDS));
+      Assert.assertEquals(_driver.pollForJobState(workflow, name, TaskState.FAILED), TaskState.FAILED);
+    } finally {
+      releaseFactory.countDown();
+      blockingTaskCancelled.countDown();
+      FailingAfterStartCalculator.FAIL_ASSIGNMENT.set(false);
+    }
   }
 
   @Test(timeOut = 90000)

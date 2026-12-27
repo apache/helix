@@ -39,6 +39,41 @@ import org.testng.Assert;
 import org.testng.annotations.Test;
 
 public class TestCustomTaskAssignmentCalculator {
+  @Test
+  public void testCalculatorGuardHandlesInvalidResultsAndStackOverflow() {
+    try {
+      TaskAssignmentCalculator.callCalculator(
+          () -> TaskAssignmentCalculator.requireResult(null, "getTaskAssignment"));
+      Assert.fail("Expected invalid result to fail");
+    } catch (TaskAssignmentCalculator.CalculatorException e) {
+      Assert.assertEquals(e.getCause().getMessage(), "getTaskAssignment returned null");
+    }
+    try {
+      TaskAssignmentCalculator.callCalculator(() -> { throw new StackOverflowError("recursive"); });
+      Assert.fail("Expected calculator failure");
+    } catch (TaskAssignmentCalculator.CalculatorException e) {
+      Assert.assertTrue(e.getCause() instanceof StackOverflowError);
+    }
+    try {
+      TaskAssignmentCalculator.callCalculator(() -> { throw new InternalError("fatal"); });
+      Assert.fail("Expected fatal error");
+    } catch (InternalError expected) {
+      Assert.assertEquals(expected.getMessage(), "fatal");
+    }
+  }
+
+  @Test
+  public void testDefaultCalculatorsUseGuardWithoutCustomConfiguration() {
+    JobConfig generic = newJob().build();
+    JobConfig targeted = new JobConfig.Builder().setWorkflow("workflow").setCommand("command")
+        .setTargetResource("resource").build();
+    for (JobConfig config : Arrays.asList(generic, targeted)) {
+      Assert.assertNull(config.getTaskAssignmentCalculatorClassName());
+      Assert.assertNotNull(TaskAssignmentCalculator.callCalculator(
+          () -> JobDispatcher.createTaskAssignmentCalculator(config, new AssignableInstanceManager())));
+    }
+  }
+
   public static class BrokenCalculator extends CustomCalculator {
     static {
       if (Boolean.parseBoolean("true")) {

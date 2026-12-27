@@ -421,5 +421,7 @@ target resource. Only trusted job administrators should configure calculator
 classes, since the controller loads and executes their code.
 
 Without this setting, generic and targeted jobs retain their existing
-calculators. An invalid class or constructor causes scheduling to report an
-error; Helix does not silently select a different placement policy.
+calculators. An invalid class, constructor, null result or exception from a custom
+calculator fails the job. The reason is recorded in JobContext info and running
+tasks are cancelled. Calculators must return non-null sets and maps. A temporary
+exception also fails the job on the first occurrence.

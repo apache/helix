@@ -598,9 +598,10 @@ public abstract class AbstractTaskDispatcher {
     // The actual assignment is computed here
     // Get instance->[partition, ...] mappings for the target resource.
     Map<String, SortedSet<Integer>> tgtPartitionAssignments =
-        TaskAssignmentCalculator.callCalculator(() -> taskAssignmentCal.getTaskAssignment(
+        TaskAssignmentCalculator.callCalculator(() -> TaskAssignmentCalculator.requireResult(
+            taskAssignmentCal.getTaskAssignment(
             currStateOutput, liveInstances, jobCfg, jobCtx, workflowConfig, workflowCtx,
-            filteredTaskPartitionNumbers, cache.getIdealStates()));
+            filteredTaskPartitionNumbers, cache.getIdealStates()), "getTaskAssignment"));
 
     if (!TaskUtil.isGenericTaskJob(jobCfg) && jobCfg.isRebalanceRunningTask()) {
       // TODO: Revisit the logic for isRebalanceRunningTask() and valid use cases for it

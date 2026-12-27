@@ -194,11 +194,15 @@ public class JobDispatcher extends AbstractTaskDispatcher {
       if (jobCfg.getTaskAssignmentCalculatorClassName() == null) {
         throw e;
       }
-      String failureMsg = "Custom task assignment failed for job " + jobName + ": " + e;
+      String failureMsg = "Custom task assignment failed for job " + jobName + ": " + e.getCause();
       LOG.error(failureMsg, e);
       jobCtx.setInfo(failureMsg);
-      failJob(jobName, workflowCtx, jobCtx, workflowCfg, _dataProvider.getJobConfigMap(), _dataProvider);
-      markAllPartitionsError(jobCtx);
+      if (currStateOutput.getPendingMessageMap(jobName).isEmpty()) {
+        failJob(jobName, workflowCtx, jobCtx, workflowCfg, _dataProvider.getJobConfigMap(), _dataProvider);
+        markAllPartitionsError(jobCtx);
+      } else {
+        workflowCtx.setJobState(jobName, TaskState.FAILING);
+      }
       newAssignment = buildEmptyAssignment(jobName, currStateOutput);
     }
 
@@ -233,13 +237,14 @@ public class JobDispatcher extends AbstractTaskDispatcher {
     TaskAssignmentCalculator taskAssignmentCal = TaskAssignmentCalculator.callCalculator(
         () -> getAssignmentCalculator(jobCfg, cache));
     Set<Integer> allPartitions = TaskAssignmentCalculator.callCalculator(
-        () -> taskAssignmentCal.getAllTaskPartitions(jobCfg, jobCtx, workflowConfig, workflowCtx,
-            cache.getIdealStates()));
+        () -> TaskAssignmentCalculator.requireResult(taskAssignmentCal.getAllTaskPartitions(
+            jobCfg, jobCtx, workflowConfig, workflowCtx, cache.getIdealStates()), "getAllTaskPartitions"));
 
     // Find the tasks that should be dropped either because task has been removed from config in
     // generic jobs or target partition IS does not have the target partition anymore
     Set<Integer> removedPartitions = TaskAssignmentCalculator.callCalculator(
-        () -> taskAssignmentCal.getRemovedPartitions(jobCfg, jobCtx, allPartitions));
+        () -> TaskAssignmentCalculator.requireResult(
+            taskAssignmentCal.getRemovedPartitions(jobCfg, jobCtx, allPartitions), "getRemovedPartitions"));
 
     if (allPartitions == null || allPartitions.isEmpty()) {
       // Empty target partitions, mark the job as FAILED.
@@ -555,7 +560,7 @@ public class JobDispatcher extends AbstractTaskDispatcher {
             .asSubclass(TaskAssignmentCalculator.class)
             .getConstructor(AssignableInstanceManager.class).newInstance(assignableInstanceManager);
       } catch (ReflectiveOperationException | ClassCastException | SecurityException | LinkageError e) {
-        throw new HelixException("Cannot create task assignment calculator " + className, e);
+        throw new HelixException("Cannot create task assignment calculator " + className + ": " + e, e);
       }
     }
     if (TaskUtil.isGenericTaskJob(jobConfig)) {

@@ -202,13 +202,13 @@ public class TaskRunner implements Runnable {
    * @param state The state transition that is being requested.
    */
   private void updateCurrentState(TaskPartitionState state) {
-    HelixDataAccessor access = getDataAccessorForCurrentSession();
-    if (access == null) {
+    HelixDataAccessor accessor = getDataAccessorForCurrentSession();
+    if (accessor == null) {
       return;
     }
     synchronized (_stateModel) {
       _stateModel.updateState(state.name());
-      if (!setZKCurrentState(access, _instance, _sessionId, _taskName, _taskPartition, state)) {
+      if (!setZKCurrentState(accessor, _instance, _sessionId, _taskName, _taskPartition, state)) {
         LOG.error(String.format(
             "Failed to set the requested state to %s for instance %s, session id %s, task partition %s.",
             state, _instance, _sessionId, _taskPartition));
@@ -233,8 +233,7 @@ public class TaskRunner implements Runnable {
         LiveInstance liveInstance = accessor.getProperty(accessor.keyBuilder().liveInstance(_instance));
         String managerSession = _manager.getSessionId();
         String owner = liveInstance == null ? null : liveInstance.getEphemeralOwner();
-        if (!_sessionId.equals(managerSession) || liveInstance == null
-            || !_sessionId.equals(liveInstance.getEphemeralOwner())) {
+        if (!_sessionId.equals(managerSession) || !_sessionId.equals(owner)) {
           LOG.warn("Skipping state update for task {} in session {}: manager session {}, live owner {}",
               _taskPartition, _sessionId, managerSession, owner);
           return null;
@@ -283,7 +282,6 @@ public class TaskRunner implements Runnable {
     }
     return Math.max(0L, 2L * sessionTimeoutMs);
   }
-
 
   /**
    * Request a state change for a specific task.

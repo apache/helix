@@ -43,6 +43,50 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 public class TestTaskRunner {
+  private static final String SESSION_ID = "1a2b3c";
+  private static final String NEW_SESSION_ID = "2b3c4d";
+
+  @Test(timeOut = 5000)
+  public void testTimeoutCancelsRunningTask() throws Exception {
+    HelixManager manager = mock(HelixManager.class);
+    when(manager.getSessionId()).thenReturn(SESSION_ID);
+    HelixDataAccessor accessor = mockAccessor(SESSION_ID);
+    when(manager.getHelixDataAccessor()).thenReturn(accessor);
+    CountDownLatch started = new CountDownLatch(1);
+    CountDownLatch cancelled = new CountDownLatch(1);
+    Task task = new Task() {
+      public TaskResult run() {
+        started.countDown();
+        try {
+          cancelled.await();
+        } catch (InterruptedException e) {
+          Thread.currentThread().interrupt();
+        }
+        return new TaskResult(TaskResult.Status.CANCELED, "cancelled");
+      }
+      public void cancel() {
+        cancelled.countDown();
+      }
+    };
+    Task spyTask = org.mockito.Mockito.spy(task);
+    TaskRunner runner = new TaskRunner(spyTask, "job", "job_0", "instance", manager,
+        SESSION_ID, mock(TaskStateModel.class));
+    Thread thread = new Thread(runner);
+    thread.start();
+    try {
+      Assert.assertTrue(started.await(2, TimeUnit.SECONDS));
+      runner.timeout();
+      thread.join(2000);
+      Assert.assertFalse(thread.isAlive());
+      verify(spyTask, times(1)).cancel();
+      ArgumentCaptor<CurrentState> captor = ArgumentCaptor.forClass(CurrentState.class);
+      verify(accessor).updateProperty(any(PropertyKey.class), captor.capture());
+      Assert.assertTrue(captor.getValue().getPartitionStateMap().containsValue("TIMED_OUT"));
+    } finally {
+      cancelled.countDown();
+    }
+  }
+
   @Test(timeOut = 5000)
   public void testCancelAndTimeoutAfterTaskReturnsDoNotInterruptStateUpdate() {
     HelixManager manager = mock(HelixManager.class);
@@ -61,11 +105,6 @@ public class TestTaskRunner {
     verify(task, never()).cancel();
     verifyCompletedStateWasWritten(accessor);
   }
-
-
-  private static final String SESSION_ID = "1a2b3c";
-  private static final String NEW_SESSION_ID = "2b3c4d";
-
   @Test(timeOut = 5000)
   public void testManagerSessionChangedBeforeLiveInstanceOwner() {
     HelixManager manager = mock(HelixManager.class);

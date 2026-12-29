@@ -20,6 +20,7 @@ package org.apache.helix.integration.task;
  */
 
 import java.util.Collections;
+import java.util.Map;
 
 import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.Sets;
@@ -37,7 +38,11 @@ import org.testng.annotations.Test;
 
 public class TestWorkflowTimeout extends TaskTestBase {
   private final static String JOB_NAME = "TestJob";
-  private JobConfig.Builder _jobBuilder;
+  // With this delay the tasks of a job never finish on their own
+  private final static Map<String, String> NON_STOP_JOB_COMMAND_CONFIG =
+      ImmutableMap.of(MockTask.JOB_DELAY, "99999999");
+  // Without a delay in the command config, MockTask completes after its default delay of 100ms
+  private final static Map<String, String> QUICK_JOB_COMMAND_CONFIG = Collections.emptyMap();
 
   @BeforeClass
   public void beforeClass() throws Exception {
@@ -46,21 +51,28 @@ public class TestWorkflowTimeout extends TaskTestBase {
     _numPartitions = 5;
     _numReplicas = 3;
     super.beforeClass();
+  }
 
-    // Create a non-stop job
-    _jobBuilder = new JobConfig.Builder().setTargetResource(WorkflowGenerator.DEFAULT_TGT_DB)
+  /**
+   * Creates the job builder of one test. The tests must not share a builder: the order in which
+   * the test methods of this class run is not fixed, and a test that needs a non-stop job fails if
+   * the test that ran before it has left the command config of a quick job in the builder.
+   */
+  private JobConfig.Builder createJobBuilder(String workflowName,
+      Map<String, String> jobCommandConfig) {
+    return new JobConfig.Builder().setWorkflow(workflowName)
+        .setTargetResource(WorkflowGenerator.DEFAULT_TGT_DB)
         .setTargetPartitionStates(Sets.newHashSet(MasterSlaveSMD.States.MASTER.name()))
-        .setCommand(MockTask.TASK_COMMAND)
-        .setJobCommandConfigMap(ImmutableMap.of(MockTask.JOB_DELAY, "99999999"));
+        .setCommand(MockTask.TASK_COMMAND).setJobCommandConfigMap(jobCommandConfig);
   }
 
   @Test
   public void testWorkflowRunningTime() throws InterruptedException {
     String workflowName = TestHelper.getTestMethodName();
-    _jobBuilder.setWorkflow(workflowName);
+    JobConfig.Builder jobBuilder = createJobBuilder(workflowName, NON_STOP_JOB_COMMAND_CONFIG);
     Workflow.Builder workflowBuilder = new Workflow.Builder(workflowName)
         .setWorkflowConfig(new WorkflowConfig.Builder(workflowName).setTimeout(1000).build())
-        .addJob(JOB_NAME, _jobBuilder);
+        .addJob(JOB_NAME, jobBuilder);
     _driver.start(workflowBuilder.build());
 
     _driver.pollForWorkflowState(workflowName, 10000L, TaskState.TIMED_OUT);
@@ -69,10 +81,10 @@ public class TestWorkflowTimeout extends TaskTestBase {
   @Test
   public void testWorkflowPausedTimeout() throws InterruptedException {
     String workflowName = TestHelper.getTestMethodName();
-    _jobBuilder.setWorkflow(workflowName);
+    JobConfig.Builder jobBuilder = createJobBuilder(workflowName, NON_STOP_JOB_COMMAND_CONFIG);
     Workflow.Builder workflowBuilder = new Workflow.Builder(workflowName)
         .setWorkflowConfig(new WorkflowConfig.Builder(workflowName).setTimeout(5000).build())
-        .addJob(JOB_NAME, _jobBuilder);
+        .addJob(JOB_NAME, jobBuilder);
 
     _driver.start(workflowBuilder.build());
     // Pause the queue
@@ -85,10 +97,10 @@ public class TestWorkflowTimeout extends TaskTestBase {
   public void testJobQueueNotApplyTimeout() throws InterruptedException {
     String queueName = TestHelper.getTestMethodName();
     // Make jobs run success
-    _jobBuilder.setWorkflow(queueName).setJobCommandConfigMap(Collections.EMPTY_MAP);
+    JobConfig.Builder jobBuilder = createJobBuilder(queueName, QUICK_JOB_COMMAND_CONFIG);
     JobQueue.Builder jobQueue = TaskTestUtil.buildJobQueue(queueName);
     jobQueue.setWorkflowConfig(new WorkflowConfig.Builder(queueName).setTimeout(1000).build())
-        .enqueueJob(JOB_NAME, _jobBuilder).enqueueJob(JOB_NAME + 1, _jobBuilder);
+        .enqueueJob(JOB_NAME, jobBuilder).enqueueJob(JOB_NAME + 1, jobBuilder);
 
     _driver.start(jobQueue.build());
 
@@ -96,20 +108,16 @@ public class TestWorkflowTimeout extends TaskTestBase {
         TaskState.COMPLETED);
     _driver.pollForJobState(queueName, TaskUtil.getNamespacedJobName(queueName, JOB_NAME + 1),
         TaskState.COMPLETED);
-
-    // Add back the config
-    _jobBuilder.setJobCommandConfigMap(ImmutableMap.of(MockTask.JOB_DELAY, "99999999"));
   }
 
   @Test
   public void testWorkflowTimeoutWhenWorkflowCompleted() throws Exception {
     String workflowName = TestHelper.getTestMethodName();
     long expiry = 2000L;
-    _jobBuilder.setWorkflow(workflowName);
-    _jobBuilder.setJobCommandConfigMap(Collections.<String, String> emptyMap());
+    JobConfig.Builder jobBuilder = createJobBuilder(workflowName, QUICK_JOB_COMMAND_CONFIG);
     Workflow.Builder workflowBuilder = new Workflow.Builder(workflowName)
         .setWorkflowConfig(new WorkflowConfig.Builder(workflowName).setTimeout(0).build())
-        .addJob(JOB_NAME, _jobBuilder).setExpiry(expiry);
+        .addJob(JOB_NAME, jobBuilder).setExpiry(expiry);
 
     // Since workflow's Timeout is 0, the workflow goes to TIMED_OUT state right away
     long startTime = System.currentTimeMillis();

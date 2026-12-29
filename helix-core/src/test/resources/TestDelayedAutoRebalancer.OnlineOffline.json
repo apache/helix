@@ -180,6 +180,24 @@
       "pendingMessages": {
         "localhost_0": "ERROR:OFFLINE"
       }
+    },
+    {
+      "preferenceList": [
+        "localhost_6",
+        "localhost_3",
+        "localhost_4"
+      ],
+      "currentStates": {
+        "localhost_0": "ONLINE",
+        "localhost_1": "ONLINE",
+        "localhost_2": "ONLINE"
+      },
+      "bestPossibleStates": {
+        "localhost_0": "ONLINE",
+        "localhost_1": "ONLINE",
+        "localhost_2": "ONLINE",
+        "localhost_3": "ONLINE"
+      }
     }
   ]
 }

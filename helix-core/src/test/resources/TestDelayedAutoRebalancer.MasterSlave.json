@@ -274,6 +274,57 @@
       "pendingMessages": {
         "localhost_0": "SLAVE:OFFLINE"
       }
+    },
+    {
+      "preferenceList": [
+        "localhost_6",
+        "localhost_3",
+        "localhost_4"
+      ],
+      "currentStates": {
+        "localhost_0": "MASTER",
+        "localhost_1": "SLAVE",
+        "localhost_2": "SLAVE"
+      },
+      "bestPossibleStates": {
+        "localhost_0": "MASTER",
+        "localhost_1": "SLAVE",
+        "localhost_2": "SLAVE",
+        "localhost_3": "SLAVE"
+      }
+    },
+    {
+      "preferenceList": [
+        "localhost_6",
+        "localhost_3",
+        "localhost_4"
+      ],
+      "currentStates": {
+        "localhost_0": "SLAVE",
+        "localhost_1": "SLAVE",
+        "localhost_3": "MASTER"
+      },
+      "bestPossibleStates": {
+        "localhost_3": "MASTER",
+        "localhost_4": "SLAVE",
+        "localhost_0": "SLAVE",
+        "localhost_1": "SLAVE"
+      }
+    },
+    {
+      "preferenceList": [
+        "localhost_0",
+        "localhost_6",
+        "localhost_1"
+      ],
+      "currentStates": {
+        "localhost_0": "MASTER",
+        "localhost_1": "SLAVE"
+      },
+      "bestPossibleStates": {
+        "localhost_0": "MASTER",
+        "localhost_1": "SLAVE"
+      }
     }
   ]
 }

@@ -59,6 +59,8 @@ public class TestZeroReplicaAvoidance extends BaseStageTest {
 
     System.err.println("Test input: " + instancePreferenceList + ":" + currentStateMap + ":");
 
+    // localhost_0 to localhost_5 are live. Any other instance in a preference list of the test
+    // inputs (localhost_6) is offline, as an instance within the delayed rebalance window is.
     int numNode = 6;
     Set<String> liveInstances = new HashSet<>();
     for (int i = 0; i < numNode; i++) {

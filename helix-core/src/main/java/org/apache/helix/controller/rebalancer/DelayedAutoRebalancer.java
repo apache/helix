@@ -352,6 +352,13 @@ public class DelayedAutoRebalancer extends AbstractRebalancer<ResourceController
     int numReplicas = preferenceList.size();
     List<String> instanceToAdd = new ArrayList<>(preferenceList);
     instanceToAdd.removeAll(currentInstances);
+    // Only a live instance can bring up a replica. An offline instance stays in the preference
+    // list while it is within the delayed rebalance window. If it were kept here, it would use up
+    // the slots for new replicas below, and the live instances after it in the list would not get
+    // one. A partition whose current replicas are all outside of the new list, for example after
+    // an instance was evacuated, would then keep its replicas and its top state where they are
+    // until the offline instance comes back or its delay expires.
+    instanceToAdd.retainAll(liveInstances);
     List<String> combinedPreferenceList = new ArrayList<>();
 
     if (currentInstances.size() <= numReplicas

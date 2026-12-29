@@ -534,13 +534,10 @@ public class BaseControllerDataProvider implements ControlContextProvider {
   }
 
   /**
-   * @param accessor
-   * @return The types that has been updated during the refresh.
+   * Refresh the raw data that is read selectively, and the management signals after it.
    */
-  protected synchronized Set<HelixConstants.ChangeType> doRefresh(HelixDataAccessor accessor) {
-    Set<HelixConstants.ChangeType> refreshedTypes = new HashSet<>();
-
-    // Refresh raw data
+  private void refreshRawData(HelixDataAccessor accessor,
+      Set<HelixConstants.ChangeType> refreshedTypes) {
     refreshClusterConfig(accessor, refreshedTypes);
     refreshIdealState(accessor, refreshedTypes);
     refreshLiveInstances(accessor, refreshedTypes);
@@ -551,6 +548,40 @@ public class BaseControllerDataProvider implements ControlContextProvider {
     _stateModelDefinitionCache.refresh(accessor);
     _clusterConstraintsCache.refresh(accessor);
     refreshManagementSignals(accessor);
+  }
+
+  /**
+   * @param accessor
+   * @return The types that has been updated during the refresh.
+   */
+  protected synchronized Set<HelixConstants.ChangeType> doRefresh(HelixDataAccessor accessor) {
+    Set<HelixConstants.ChangeType> refreshedTypes = new HashSet<>();
+
+    // Maintenance mode is used to apply a change that takes several writes (new resources, a
+    // topology migration) without the rebalancer acting on a part of it, and it may be exited
+    // right after the last write. The raw data is read before the maintenance signal, so a refresh
+    // that overlaps the exit, or that still waits for the change notifications of the last writes,
+    // would pair data from the middle of the change with "not in maintenance mode".
+    boolean inMaintenanceBeforeRefresh = _isMaintenanceModeEnabled
+        || accessor.getProperty(accessor.keyBuilder().maintenance()) != null;
+
+    refreshRawData(accessor, refreshedTypes);
+    if (inMaintenanceBeforeRefresh && !_isMaintenanceModeEnabled) {
+      // The exit has been seen now, so everything written before it is visible. Read all of it
+      // again, so that the first pipeline that runs outside maintenance mode sees the whole change.
+      requireFullRefresh();
+      boolean readAgain = false;
+      try {
+        refreshRawData(accessor, refreshedTypes);
+        readAgain = true;
+      } finally {
+        if (!readAgain) {
+          // The exit is recorded already, so the next refresh would not read the data again by
+          // itself, and the failed read has used up the change flags of the types it got to.
+          requireFullRefresh();
+        }
+      }
+    }
     timeoutNodesDuringMaintenance(accessor, _clusterConfig, _isMaintenanceModeEnabled);
 
     // TODO: once controller gets split, only one controller should update offline instance history

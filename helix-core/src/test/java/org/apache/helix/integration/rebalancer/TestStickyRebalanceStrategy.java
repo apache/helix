@@ -20,6 +20,7 @@ package org.apache.helix.integration.rebalancer;
  */
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Date;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -375,6 +376,14 @@ public class TestStickyRebalanceStrategy extends ZkTestBase {
             externalViewsBefore.get(resourceName).getRecord().getMapField(partition);
         Map<String, String> assignmentsAfter =
             externalViewsAfter.get(resourceName).getRecord().getMapField(partition);
+        // The external view has no entry for a partition without any replica. That is a valid
+        // state: all the instances that hosted the partition may have been stopped, and the
+        // remaining instances may have no capacity left to take it over. Which partitions share
+        // the stopped instances depends on the initial placement, so count all the replicas of
+        // such a partition as lost instead of expecting every partition to keep one.
+        if (assignmentsAfter == null) {
+          assignmentsAfter = Collections.emptyMap();
+        }
 
         Set<String> instancesBefore = new HashSet<>(assignmentsBefore.keySet());
         Set<String> instancesAfter = new HashSet<>(assignmentsAfter.keySet());

@@ -53,6 +53,8 @@ import org.apache.helix.model.builder.FullAutoModeISBuilder;
 import org.apache.helix.rest.server.resources.helix.ResourceAccessor;
 import org.apache.helix.zookeeper.datamodel.ZNRecord;
 import org.testng.Assert;
+import org.testng.annotations.AfterClass;
+import org.testng.annotations.BeforeClass;
 import org.testng.annotations.Test;
 
 public class TestResourceAccessor extends AbstractTestClass {
@@ -60,6 +62,50 @@ public class TestResourceAccessor extends AbstractTestClass {
   private final static String RESOURCE_NAME = CLUSTER_NAME + "_db_0";
   private final static String ANY_INSTANCE = "ANY_LIVEINSTANCE";
   private final static String CUSTOMIZED_STATE_TYPE = "Customized_state_type_0";
+
+  // The assignment persistence settings that the cluster config of CLUSTER_NAME had before this
+  // class removed them
+  private final Map<String, String> _persistenceSettings = new HashMap<>();
+
+  /**
+   * Several tests in this class write an IdealState through the REST endpoints and then expect to
+   * find exactly that in ZK, which only holds if nothing else writes the IdealState. With
+   * assignment persistence enabled in the cluster config, the controller does: some time after a
+   * change it rewrites the map fields (in FULL_AUTO mode also the list fields) with the assignment
+   * it computed. That includes the keys these tests add, because the controller takes the list
+   * field keys for partitions. Other test classes enable persistence on the shared clusters and
+   * leave it on (TestClusterAccessor does so for every cluster), and the classes do not run in a
+   * fixed order, so persistence is turned off while this class runs.
+   */
+  @BeforeClass
+  public void beforeClass() {
+    ClusterConfig clusterConfig = _configAccessor.getClusterConfig(CLUSTER_NAME);
+    for (ClusterConfig.ClusterConfigProperty property : Arrays.asList(
+        ClusterConfig.ClusterConfigProperty.PERSIST_BEST_POSSIBLE_ASSIGNMENT,
+        ClusterConfig.ClusterConfigProperty.PERSIST_INTERMEDIATE_ASSIGNMENT)) {
+      // Without the setting, persistence is disabled
+      String value = clusterConfig.getRecord().getSimpleFields().remove(property.name());
+      if (value != null) {
+        _persistenceSettings.put(property.name(), value);
+      }
+    }
+    if (!_persistenceSettings.isEmpty()) {
+      _configAccessor.setClusterConfig(CLUSTER_NAME, clusterConfig);
+    }
+  }
+
+  /**
+   * Puts the persistence settings back, so that the classes that run after this one find the
+   * shared cluster as they would have without it.
+   */
+  @AfterClass
+  public void afterClass() {
+    if (!_persistenceSettings.isEmpty()) {
+      ClusterConfig clusterConfig = _configAccessor.getClusterConfig(CLUSTER_NAME);
+      clusterConfig.getRecord().getSimpleFields().putAll(_persistenceSettings);
+      _configAccessor.setClusterConfig(CLUSTER_NAME, clusterConfig);
+    }
+  }
 
   @Test
   public void testGetResources() throws IOException {

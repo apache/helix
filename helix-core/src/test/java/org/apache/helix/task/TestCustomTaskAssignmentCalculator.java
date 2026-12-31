@@ -28,6 +28,7 @@ import java.util.Set;
 import java.util.SortedSet;
 import java.util.TreeSet;
 
+import org.apache.helix.controller.dataproviders.WorkflowControllerDataProvider;
 import org.apache.helix.HelixException;
 import org.apache.helix.task.assigner.TaskAssignResult;
 import org.mockito.Mockito;
@@ -39,6 +40,76 @@ import org.testng.Assert;
 import org.testng.annotations.Test;
 
 public class TestCustomTaskAssignmentCalculator {
+  @Test
+  public void testCalculatorCopiesAndValidatesNestedPartitions() {
+    SortedSet<Integer> partitions = new TreeSet<>(Arrays.asList(1, 2));
+    Map<String, SortedSet<Integer>> assignments = new HashMap<>();
+    assignments.put("instance", Collections.unmodifiableSortedSet(partitions));
+    Map<String, SortedSet<Integer>> copy = AbstractTaskDispatcher.copyTaskAssignments(assignments);
+    copy.get("instance").remove(1);
+    Assert.assertTrue(partitions.contains(1));
+
+    assignments.put("instance", null);
+    try {
+      TaskAssignmentCalculator.callCalculator(() -> AbstractTaskDispatcher.copyTaskAssignments(assignments));
+      Assert.fail("Expected null partition set to fail");
+    } catch (TaskAssignmentCalculator.CalculatorException expected) {
+      Assert.assertTrue(expected.getCause() instanceof NullPointerException);
+    }
+    SortedSet<Integer> nullable = new TreeSet<>(java.util.Comparator.nullsFirst(Integer::compareTo));
+    nullable.add(null);
+    assignments.put("instance", nullable);
+    try {
+      TaskAssignmentCalculator.callCalculator(() -> AbstractTaskDispatcher.copyTaskAssignments(assignments));
+      Assert.fail("Expected null partition to fail");
+    } catch (TaskAssignmentCalculator.CalculatorException expected) {
+      Assert.assertTrue(expected.getCause() instanceof NullPointerException);
+    }
+  }
+
+  @Test
+  public void testBuiltInCalculatorFailureIsRetriedWithoutFailingJob() {
+    JobConfig job = newJob().build();
+    JobContext jobContext = new JobContext(new ZNRecord("job"));
+    WorkflowContext workflowContext = new WorkflowContext(new ZNRecord("workflow"));
+    workflowContext.setWorkflowState(TaskState.IN_PROGRESS);
+    workflowContext.setJobState("job", TaskState.IN_PROGRESS);
+    WorkflowConfig workflow = Mockito.mock(WorkflowConfig.class);
+    Mockito.when(workflow.getTargetState()).thenReturn(TargetState.START);
+    Mockito.when(workflow.isAllowOverlapJobAssignment()).thenReturn(true);
+    WorkflowControllerDataProvider cache = Mockito.mock(WorkflowControllerDataProvider.class);
+    Mockito.when(cache.getJobConfig("job")).thenReturn(job);
+    Mockito.when(cache.getWorkflowConfig(job.getWorkflow())).thenReturn(workflow);
+    Mockito.when(cache.getJobContext("job")).thenReturn(jobContext);
+    Mockito.when(cache.getEnabledLiveInstances()).thenReturn(Collections.emptySet());
+    TaskAssignmentCalculator calculator = Mockito.mock(TaskAssignmentCalculator.class);
+    Mockito.when(calculator.getAllTaskPartitions(Mockito.any(), Mockito.any(), Mockito.any(),
+        Mockito.any(), Mockito.any())).thenThrow(new IllegalStateException("temporary"));
+    JobDispatcher dispatcher = new JobDispatcher() {
+      @Override
+      TaskAssignmentCalculator getAssignmentCalculator(JobConfig config,
+          WorkflowControllerDataProvider provider) {
+        return calculator;
+      }
+      @Override
+      protected void scheduleRebalanceForTimeout(String resource, long start, long timeout) {
+      }
+    };
+    dispatcher.updateCache(cache);
+    for (int i = 0; i < 2; i++) {
+      try {
+        dispatcher.processJobStatusUpdateAndAssignment("job", new CurrentStateOutput(), workflowContext);
+        Assert.fail("Expected built-in calculator failure to propagate");
+      } catch (TaskAssignmentCalculator.CalculatorException expected) {
+        Assert.assertEquals(expected.getCause().getMessage(), "temporary");
+      }
+      Assert.assertEquals(workflowContext.getJobState("job"), TaskState.IN_PROGRESS);
+      Assert.assertNull(jobContext.getInfo());
+    }
+    Mockito.verify(calculator, Mockito.times(2)).getAllTaskPartitions(Mockito.any(), Mockito.any(),
+        Mockito.any(), Mockito.any(), Mockito.any());
+  }
+
   @Test
   public void testCalculatorGuardHandlesInvalidResultsAndStackOverflow() {
     try {

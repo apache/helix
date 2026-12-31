@@ -29,6 +29,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import com.google.common.collect.Lists;
 import com.google.common.collect.Maps;
@@ -39,7 +40,6 @@ import org.apache.helix.controller.stages.CurrentStateOutput;
 import org.apache.helix.integration.manager.ClusterControllerManager;
 import org.apache.helix.integration.manager.MockParticipantManager;
 import org.apache.helix.model.IdealState;
-import org.apache.helix.model.ResourceAssignment;
 import org.apache.helix.participant.StateMachineEngine;
 import org.apache.helix.task.AssignableInstanceManager;
 import org.apache.helix.task.JobConfig;
@@ -73,6 +73,8 @@ public class TestTaskAssignmentCalculator extends TaskTestBase {
   private static volatile CountDownLatch blockingTaskCancelled;
   private static volatile CountDownLatch factoryEntered;
   private static volatile CountDownLatch releaseFactory;
+  private static volatile AtomicInteger blockingTaskRuns;
+  private static volatile AtomicInteger blockingTaskCancels;
 
   public static class FailingAfterStartCalculator extends ThreadCountBasedTaskAssignmentCalculator {
     static final AtomicBoolean FAIL_ASSIGNMENT = new AtomicBoolean();
@@ -143,17 +145,25 @@ public class TestTaskAssignmentCalculator extends TaskTestBase {
       taskFactoryReg.put("BlockingTask", context -> new Task() {
         @Override
         public TaskResult run() {
+          if (blockingTaskRuns != null) {
+            blockingTaskRuns.incrementAndGet();
+          }
           blockingTaskStarted.countDown();
+          boolean cancelled = false;
           try {
-            blockingTaskCancelled.await(30, TimeUnit.SECONDS);
+            cancelled = blockingTaskCancelled.await(30, TimeUnit.SECONDS);
           } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
           }
-          return new TaskResult(TaskResult.Status.COMPLETED, "done");
+          return new TaskResult(cancelled ? TaskResult.Status.CANCELED : TaskResult.Status.COMPLETED,
+              "done");
         }
 
         @Override
         public void cancel() {
+          if (blockingTaskCancels != null) {
+            blockingTaskCancels.incrementAndGet();
+          }
           blockingTaskCancelled.countDown();
         }
       });
@@ -328,6 +338,43 @@ public class TestTaskAssignmentCalculator extends TaskTestBase {
       releaseFactory.countDown();
       blockingTaskCancelled.countDown();
       FailingAfterStartCalculator.FAIL_ASSIGNMENT.set(false);
+    }
+  }
+
+  @Test(timeOut = 90000)
+  public void testCalculatorFailureDoesNotRestartRunningTask() throws Exception {
+    factoryEntered = new CountDownLatch(1);
+    releaseFactory = new CountDownLatch(1);
+    blockingTaskStarted = new CountDownLatch(1);
+    blockingTaskCancelled = new CountDownLatch(1);
+    blockingTaskRuns = new AtomicInteger();
+    blockingTaskCancels = new AtomicInteger();
+    FailingAfterStartCalculator.FAIL_ASSIGNMENT.set(false);
+    String workflow = TestHelper.getTestMethodName();
+    JobConfig.Builder job = new JobConfig.Builder().setCommand("BlockingTask")
+        .addTaskConfigs(Lists.newArrayList(
+            new TaskConfig("BlockingTask", new HashMap<>()),
+            new TaskConfig("DelayedTask", new HashMap<>()))).setMaxAttemptsPerTask(1)
+        .setTaskAssignmentCalculatorClassName(FailingAfterStartCalculator.class.getName());
+    try {
+      _driver.start(new Workflow.Builder(workflow).addJob("JOB", job).build());
+      Assert.assertTrue(blockingTaskStarted.await(30, TimeUnit.SECONDS));
+      Assert.assertTrue(factoryEntered.await(30, TimeUnit.SECONDS));
+      FailingAfterStartCalculator.FAIL_ASSIGNMENT.set(true);
+      _driver.resume(workflow);
+      String name = TaskUtil.getNamespacedJobName(workflow, "JOB");
+      Assert.assertTrue(TestHelper.verify(() -> _driver.getWorkflowContext(workflow) != null
+          && _driver.getWorkflowContext(workflow).getJobState(name) == TaskState.FAILING, 10000));
+      releaseFactory.countDown();
+      Assert.assertEquals(_driver.pollForJobState(workflow, name, TaskState.FAILED), TaskState.FAILED);
+      Assert.assertEquals(blockingTaskRuns.get(), 1);
+      Assert.assertEquals(blockingTaskCancels.get(), 1);
+    } finally {
+      releaseFactory.countDown();
+      blockingTaskCancelled.countDown();
+      FailingAfterStartCalculator.FAIL_ASSIGNMENT.set(false);
+      blockingTaskRuns = null;
+      blockingTaskCancels = null;
     }
   }
 

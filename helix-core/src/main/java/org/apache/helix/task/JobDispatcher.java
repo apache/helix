@@ -21,6 +21,7 @@ package org.apache.helix.task;
 
 import java.util.Arrays;
 import java.util.Collection;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Map;
@@ -194,16 +195,16 @@ public class JobDispatcher extends AbstractTaskDispatcher {
       if (jobCfg.getTaskAssignmentCalculatorClassName() == null) {
         throw e;
       }
-      String failureMsg = "Custom task assignment failed for job " + jobName + ": " + e.getCause();
-      LOG.error(failureMsg, e);
-      jobCtx.setInfo(failureMsg);
-      if (currStateOutput.getPendingMessageMap(jobName).isEmpty()) {
-        failJob(jobName, workflowCtx, jobCtx, workflowCfg, _dataProvider.getJobConfigMap(), _dataProvider);
-        markAllPartitionsError(jobCtx);
-      } else {
+      if (workflowCtx.getJobState(jobName) != TaskState.FAILING) {
+        Throwable cause = e.getCause() == null ? e : e.getCause();
+        String failureMsg = "Custom task assignment failed for job " + jobName + ": " + cause;
+        LOG.error(failureMsg, e);
+        jobCtx.setInfo(failureMsg);
         workflowCtx.setJobState(jobName, TaskState.FAILING);
       }
-      newAssignment = buildEmptyAssignment(jobName, currStateOutput);
+      newAssignment = computeResourceMapping(jobName, workflowCfg, jobCfg, TaskState.FAILING,
+          jobTgtState, liveInstances, currStateOutput, workflowCtx, jobCtx, partitionsToDrop,
+          _dataProvider);
     }
 
     // Update Workflow and Job context in data cache and ZK.
@@ -234,19 +235,25 @@ public class JobDispatcher extends AbstractTaskDispatcher {
         getExcludedInstances(jobResource, workflowConfig, workflowCtx, cache);
 
     // Process all the current assignments of tasks.
-    TaskAssignmentCalculator taskAssignmentCal = TaskAssignmentCalculator.callCalculator(
-        () -> getAssignmentCalculator(jobCfg, cache));
-    Set<Integer> allPartitions = TaskAssignmentCalculator.callCalculator(
-        () -> TaskAssignmentCalculator.requireResult(taskAssignmentCal.getAllTaskPartitions(
-            jobCfg, jobCtx, workflowConfig, workflowCtx, cache.getIdealStates()), "getAllTaskPartitions"));
+    // A failing job only drains existing tasks. Its custom calculator may be the cause
+    // of the failure, so it must not be invoked again while draining.
+    boolean drainWithoutCalculator = jobState == TaskState.FAILING
+        && jobCfg.getTaskAssignmentCalculatorClassName() != null;
+    TaskAssignmentCalculator taskAssignmentCal = drainWithoutCalculator ? null
+        : TaskAssignmentCalculator.callCalculator(() -> getAssignmentCalculator(jobCfg, cache));
+    Set<Integer> allPartitions = drainWithoutCalculator ? new TreeSet<>(jobCtx.getPartitionSet())
+        : TaskAssignmentCalculator.callCalculator(() -> TaskAssignmentCalculator.copyPartitions(
+            taskAssignmentCal.getAllTaskPartitions(
+                jobCfg, jobCtx, workflowConfig, workflowCtx, cache.getIdealStates()),
+            "getAllTaskPartitions"));
 
-    // Find the tasks that should be dropped either because task has been removed from config in
-    // generic jobs or target partition IS does not have the target partition anymore
-    Set<Integer> removedPartitions = TaskAssignmentCalculator.callCalculator(
-        () -> TaskAssignmentCalculator.requireResult(
-            taskAssignmentCal.getRemovedPartitions(jobCfg, jobCtx, allPartitions), "getRemovedPartitions"));
+    // Removed partitions are relevant only when the calculator is active.
+    Set<Integer> removedPartitions = drainWithoutCalculator ? Collections.emptySet()
+        : TaskAssignmentCalculator.callCalculator(() -> TaskAssignmentCalculator.copyPartitions(
+            taskAssignmentCal.getRemovedPartitions(jobCfg, jobCtx, allPartitions),
+            "getRemovedPartitions"));
 
-    if (allPartitions == null || allPartitions.isEmpty()) {
+    if (!drainWithoutCalculator && allPartitions.isEmpty()) {
       // Empty target partitions, mark the job as FAILED.
       String failureMsg =
           "Empty task partition mapping for job " + jobResource + ", marked the job as FAILED!";
@@ -546,7 +553,7 @@ public class JobDispatcher extends AbstractTaskDispatcher {
    * @param cache
    * @return
    */
-  private TaskAssignmentCalculator getAssignmentCalculator(JobConfig jobConfig,
+  TaskAssignmentCalculator getAssignmentCalculator(JobConfig jobConfig,
       WorkflowControllerDataProvider cache) {
     return createTaskAssignmentCalculator(jobConfig, cache.getAssignableInstanceManager());
   }

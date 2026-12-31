@@ -26,6 +26,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.SortedSet;
+import java.util.TreeSet;
 import java.util.function.Supplier;
 
 import org.apache.helix.controller.stages.CurrentStateOutput;
@@ -62,8 +63,17 @@ public abstract class TaskAssignmentCalculator {
     return Objects.requireNonNull(result, method + " returned null");
   }
 
+  static SortedSet<Integer> copyPartitions(Set<Integer> partitions, String method) {
+    SortedSet<Integer> copy = new TreeSet<>();
+    for (Integer partition : requireResult(partitions, method)) {
+      copy.add(Objects.requireNonNull(partition, method + " returned a null partition"));
+    }
+    return copy;
+  }
+
   /**
-   * Get all the partitions/tasks that belong to this job. Must not return null.
+   * Get all the partitions/tasks that belong to this job. Must return a non-null set without null
+   * elements.
    * @param jobCfg the task configuration
    * @param jobCtx the task context
    * @param workflowCfg the workflow configuration
@@ -86,7 +96,8 @@ public abstract class TaskAssignmentCalculator {
    * @param workflowCtx the workflow context
    * @param partitionSet the partitions to assign
    * @param idealStateMap the map of resource name map to ideal state
-   * @return map of instances to set of partition numbers
+   * @return map of instances to set of partition numbers. Must be non-null with non-null sets and
+   * elements.
    */
   @Deprecated
   public abstract Map<String, SortedSet<Integer>> getTaskAssignment(
@@ -105,7 +116,8 @@ public abstract class TaskAssignmentCalculator {
    * @param workflowCtx the workflow context
    * @param partitionSet the partitions to assign
    * @param idealStateMap the map of resource name map to ideal state
-   * @return map of instances to set of partition numbers
+   * @return map of instances to set of partition numbers. Must be non-null with non-null sets and
+   * elements.
    */
   public abstract Map<String, SortedSet<Integer>> getTaskAssignment(
       CurrentStateOutput currStateOutput, Collection<String> instances, JobConfig jobCfg,
@@ -135,7 +147,8 @@ public abstract class TaskAssignmentCalculator {
 
   /**
    * Returns the tasks that should be dropped either because the task has been removed from config
-   * in generic jobs or target resources IS does not have the target partition anymore
+   * in generic jobs or target resources IS does not have the target partition anymore. Must return
+   * a non-null set without null elements.
    * @param jobConfig
    * @param jobContext
    */

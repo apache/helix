@@ -23,9 +23,11 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.Date;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.SortedSet;
 import java.util.TreeSet;
@@ -53,6 +55,17 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 public abstract class AbstractTaskDispatcher {
+
+  static Map<String, SortedSet<Integer>> copyTaskAssignments(
+      Map<String, SortedSet<Integer>> assignments) {
+    Map<String, SortedSet<Integer>> copy = new HashMap<>();
+    for (Map.Entry<String, SortedSet<Integer>> entry : TaskAssignmentCalculator
+        .requireResult(assignments, "getTaskAssignment").entrySet()) {
+      copy.put(Objects.requireNonNull(entry.getKey(), "getTaskAssignment returned null instance"),
+          TaskAssignmentCalculator.copyPartitions(entry.getValue(), "getTaskAssignment"));
+    }
+    return copy;
+  }
   private static final Logger LOG = LoggerFactory.getLogger(AbstractTaskDispatcher.class);
   private static final String TASK_LATENCY_TAG = "Latency";
 
@@ -598,10 +611,10 @@ public abstract class AbstractTaskDispatcher {
     // The actual assignment is computed here
     // Get instance->[partition, ...] mappings for the target resource.
     Map<String, SortedSet<Integer>> tgtPartitionAssignments =
-        TaskAssignmentCalculator.callCalculator(() -> TaskAssignmentCalculator.requireResult(
-            taskAssignmentCal.getTaskAssignment(
-            currStateOutput, liveInstances, jobCfg, jobCtx, workflowConfig, workflowCtx,
-            filteredTaskPartitionNumbers, cache.getIdealStates()), "getTaskAssignment"));
+        TaskAssignmentCalculator.callCalculator(() ->
+            copyTaskAssignments(taskAssignmentCal.getTaskAssignment(currStateOutput, liveInstances,
+                jobCfg, jobCtx, workflowConfig, workflowCtx, filteredTaskPartitionNumbers,
+                cache.getIdealStates())));
 
     if (!TaskUtil.isGenericTaskJob(jobCfg) && jobCfg.isRebalanceRunningTask()) {
       // TODO: Revisit the logic for isRebalanceRunningTask() and valid use cases for it

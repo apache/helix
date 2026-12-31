@@ -105,6 +105,7 @@ public class TestTaskRunner {
     verify(task, never()).cancel();
     verifyCompletedStateWasWritten(accessor);
   }
+
   @Test(timeOut = 5000)
   public void testManagerSessionChangedBeforeLiveInstanceOwner() {
     HelixManager manager = mock(HelixManager.class);

@@ -20,9 +20,6 @@ package org.apache.helix.controller.rebalancer.waged.constraints;
  */
 
 import java.io.IOException;
-import java.util.HashMap;
-import java.util.Map;
-import java.util.Set;
 
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
@@ -38,7 +35,6 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Matchers.any;
 import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -56,11 +52,7 @@ public class TestConstraintBasedAlgorithm {
         new ConstraintBasedAlgorithm(ImmutableList.of(mockHardConstraint),
             ImmutableMap.of(mockSoftConstraint, 1f));
     ClusterModel clusterModel = new ClusterModelTestHelper().getDefaultClusterModel();
-    try {
-      algorithm.calculate(clusterModel);
-    } catch (HelixRebalanceException ex) {
-      Assert.assertEquals(ex.getFailureType(), HelixRebalanceException.Type.FAILED_TO_CALCULATE);
-    }
+    assertFailsToCalculate(algorithm, clusterModel);
 
     verify(mockHardConstraint, times(1)).setEnableLogging(eq(true));
     verify(mockHardConstraint, times(1)).isAssignmentValid(any(), any(), any());
@@ -78,11 +70,7 @@ public class TestConstraintBasedAlgorithm {
         new ConstraintBasedAlgorithm(ImmutableList.of(mockHardConstraint),
             ImmutableMap.of(mockSoftConstraint, 1f));
     ClusterModel clusterModel = new ClusterModelTestHelper().getDefaultClusterModel();
-    try {
-      algorithm.calculate(clusterModel);
-    } catch (HelixRebalanceException ex) {
-      Assert.assertEquals(ex.getFailureType(), HelixRebalanceException.Type.FAILED_TO_CALCULATE);
-    }
+    assertFailsToCalculate(algorithm, clusterModel);
 
     verify(mockHardConstraint, times(1)).setEnableLogging(eq(true));
     verify(mockHardConstraint, times(1)).isAssignmentValid(any(), any(), any());
@@ -144,7 +132,7 @@ public class TestConstraintBasedAlgorithm {
 
   // Add neg test for error handling in ConstraintBasedAlgorithm replica sorting.
   @Test
-  public void testSortingEarlyQuitLackCapacity() throws IOException, HelixRebalanceException {
+  public void testSortingEarlyQuitLackCapacity() throws IOException {
     HardConstraint nodeCapacityConstraint = new NodeCapacityConstraint();
     SoftConstraint soft1 = new MaxCapacityUsageInstanceConstraint();
     SoftConstraint soft2 = new InstancePartitionsCountConstraint();
@@ -153,13 +141,9 @@ public class TestConstraintBasedAlgorithm {
             ImmutableMap.of(soft1, 1f, soft2, 1f));
     ClusterModel clusterModel =
         new ClusterModelTestHelper().getMultiNodeClusterModelNegativeSetup();
-    try {
-      OptimalAssignment optimalAssignment = algorithm.calculate(clusterModel);
-    } catch (HelixRebalanceException ex) {
-      Assert.assertEquals(ex.getFailureType(), HelixRebalanceException.Type.FAILED_TO_CALCULATE);
-      Assert.assertEquals(ex.getMessage(),
-          "The cluster does not have enough item1 capacity for all partitions.  Failure Type: FAILED_TO_CALCULATE");
-    }
+    HelixRebalanceException ex = assertFailsToCalculate(algorithm, clusterModel);
+    Assert.assertEquals(ex.getMessage(),
+        "The cluster does not have enough item1 capacity for all partitions.  Failure Type: FAILED_TO_CALCULATE");
   }
 
   @Test
@@ -172,15 +156,28 @@ public class TestConstraintBasedAlgorithm {
             ImmutableMap.of(soft1, 1f, soft2, 1f));
     ClusterModel clusterModel = new ClusterModelTestHelper().getMultiNodeClusterModel();
     // increase the ask capacity of item 3, which will trigger the capacity constraint to fail.
-    Map<String, Set<AssignableReplica>> assignableReplicaMap = new HashMap<>(clusterModel.getAssignableReplicaMap());
-    Set<AssignableReplica> resourceAssignableReplicas = assignableReplicaMap.get("Resource3");
-    AssignableReplica replica = resourceAssignableReplicas.iterator().next();
+    AssignableReplica replica = clusterModel.getAssignableReplicaMap().get("Resource3").stream()
+        .filter(AssignableReplica::isReplicaTopState).findFirst().get();
     replica.getCapacity().put("item3", 40); // available: 30, requested: 40.
 
+    HelixRebalanceException ex = assertFailsToCalculate(algorithm, clusterModel);
+    String message = ex.getMessage();
+    Assert.assertTrue(message.contains(
+        "Unable to find any available candidate node for partition " + replica.getPartitionName()),
+        message);
+    Assert.assertTrue(message.contains(nodeCapacityConstraint.getDescription()), message);
+  }
+
+  private static HelixRebalanceException assertFailsToCalculate(ConstraintBasedAlgorithm algorithm,
+      ClusterModel clusterModel) {
     try {
       algorithm.calculate(clusterModel);
     } catch (HelixRebalanceException ex) {
-      Assert.assertEquals(ex.getFailureType(), HelixRebalanceException.Type.FAILED_TO_CALCULATE);
+      Assert.assertEquals(ex.getFailureType(), HelixRebalanceException.Type.FAILED_TO_CALCULATE,
+          ex.getMessage());
+      return ex;
     }
+    throw new AssertionError(
+        "calculate() returned normally, expected a HelixRebalanceException (FAILED_TO_CALCULATE)");
   }
 }

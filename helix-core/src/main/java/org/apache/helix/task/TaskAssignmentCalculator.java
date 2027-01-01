@@ -23,17 +23,57 @@ import java.util.Collection;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.SortedSet;
+import java.util.TreeSet;
+import java.util.function.Supplier;
 
 import org.apache.helix.controller.stages.CurrentStateOutput;
 import org.apache.helix.model.IdealState;
 import org.apache.helix.model.ResourceAssignment;
 import org.apache.helix.task.assigner.AssignableInstance;
 
+/**
+ * Custom calculators must reserve each returned task using the supplied instance manager and the
+ * quota type from {@link #getQuotaType(WorkflowConfig, JobConfig)}. Return only successful
+ * assignments after calling assign on the result of tryAssign. The dispatcher may release returned
+ * assignments that it cannot schedule.
+ */
 public abstract class TaskAssignmentCalculator {
+  static final class CalculatorException extends RuntimeException {
+    CalculatorException(Throwable cause) {
+      super(cause);
+    }
+  }
+
+  static <T> T callCalculator(Supplier<T> call) {
+    try {
+      return call.get();
+    } catch (StackOverflowError failure) {
+      throw new CalculatorException(failure);
+    } catch (VirtualMachineError | ThreadDeath fatal) {
+      throw fatal;
+    } catch (Throwable failure) {
+      throw new CalculatorException(failure);
+    }
+  }
+
+  static <T> T requireResult(T result, String method) {
+    return Objects.requireNonNull(result, method + " returned null");
+  }
+
+  static SortedSet<Integer> copyPartitions(Set<Integer> partitions, String method) {
+    SortedSet<Integer> copy = new TreeSet<>();
+    for (Integer partition : requireResult(partitions, method)) {
+      copy.add(Objects.requireNonNull(partition, method + " returned a null partition"));
+    }
+    return copy;
+  }
+
   /**
-   * Get all the partitions/tasks that belong to this job.
+   * Get all the partitions/tasks that belong to this job. Must return a non-null set without null
+   * elements.
    * @param jobCfg the task configuration
    * @param jobCtx the task context
    * @param workflowCfg the workflow configuration
@@ -56,7 +96,8 @@ public abstract class TaskAssignmentCalculator {
    * @param workflowCtx the workflow context
    * @param partitionSet the partitions to assign
    * @param idealStateMap the map of resource name map to ideal state
-   * @return map of instances to set of partition numbers
+   * @return map of instances to set of partition numbers. Must be non-null with non-null sets and
+   * elements.
    */
   @Deprecated
   public abstract Map<String, SortedSet<Integer>> getTaskAssignment(
@@ -75,7 +116,8 @@ public abstract class TaskAssignmentCalculator {
    * @param workflowCtx the workflow context
    * @param partitionSet the partitions to assign
    * @param idealStateMap the map of resource name map to ideal state
-   * @return map of instances to set of partition numbers
+   * @return map of instances to set of partition numbers. Must be non-null with non-null sets and
+   * elements.
    */
   public abstract Map<String, SortedSet<Integer>> getTaskAssignment(
       CurrentStateOutput currStateOutput, Collection<String> instances, JobConfig jobCfg,
@@ -105,7 +147,8 @@ public abstract class TaskAssignmentCalculator {
 
   /**
    * Returns the tasks that should be dropped either because the task has been removed from config
-   * in generic jobs or target resources IS does not have the target partition anymore
+   * in generic jobs or target resources IS does not have the target partition anymore. Must return
+   * a non-null set without null elements.
    * @param jobConfig
    * @param jobContext
    */
@@ -113,6 +156,11 @@ public abstract class TaskAssignmentCalculator {
       Set<Integer> allPartitions) {
     // Get all partitions existed in the context
     Set<Integer> deletedPartitions = new HashSet<>();
+    if (jobConfig.getTargetResource() != null) {
+      deletedPartitions.addAll(jobContext.getPartitionSet());
+      deletedPartitions.removeAll(allPartitions);
+      return deletedPartitions;
+    }
     // Check whether the tasks have been deleted from jobConfig
     for (Integer partition : jobContext.getPartitionSet()) {
       String partitionID = jobContext.getTaskIdForPartition(partition);

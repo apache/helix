@@ -23,9 +23,11 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.Date;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.SortedSet;
 import java.util.TreeSet;
@@ -60,6 +62,21 @@ public abstract class AbstractTaskDispatcher {
   protected HelixManager _manager;
   protected static RebalanceScheduler _rebalanceScheduler = new RebalanceScheduler();
   protected ClusterStatusMonitor _clusterStatusMonitor;
+
+  static Map<String, SortedSet<Integer>> copyTaskAssignments(
+      Map<String, SortedSet<Integer>> assignments) {
+    Map<String, SortedSet<Integer>> copy = new HashMap<>();
+    for (Map.Entry<String, SortedSet<Integer>> entry : TaskAssignmentCalculator
+        .requireResult(assignments, "getTaskAssignment").entrySet()) {
+      String instance = Objects.requireNonNull(entry.getKey(),
+          "getTaskAssignment returned null instance");
+      SortedSet<Integer> instancePartitions = Objects.requireNonNull(entry.getValue(),
+          "getTaskAssignment returned null partition set for instance " + instance);
+      copy.put(instance,
+          TaskAssignmentCalculator.copyPartitions(instancePartitions, "getTaskAssignment"));
+    }
+    return copy;
+  }
 
   public void init(HelixManager manager) {
     _manager = manager;
@@ -598,8 +615,10 @@ public abstract class AbstractTaskDispatcher {
     // The actual assignment is computed here
     // Get instance->[partition, ...] mappings for the target resource.
     Map<String, SortedSet<Integer>> tgtPartitionAssignments =
-        taskAssignmentCal.getTaskAssignment(currStateOutput, liveInstances, jobCfg, jobCtx,
-            workflowConfig, workflowCtx, filteredTaskPartitionNumbers, cache.getIdealStates());
+        TaskAssignmentCalculator.callCalculator(() ->
+            copyTaskAssignments(taskAssignmentCal.getTaskAssignment(currStateOutput, liveInstances,
+                jobCfg, jobCtx, workflowConfig, workflowCtx, filteredTaskPartitionNumbers,
+                cache.getIdealStates())));
 
     if (!TaskUtil.isGenericTaskJob(jobCfg) && jobCfg.isRebalanceRunningTask()) {
       // TODO: Revisit the logic for isRebalanceRunningTask() and valid use cases for it

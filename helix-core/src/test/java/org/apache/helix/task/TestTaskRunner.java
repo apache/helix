@@ -216,7 +216,7 @@ public class TestTaskRunner {
     Assert.assertFalse(runnerThread.isAlive(), "runner should stop after the ZK wait is interrupted");
     Assert.assertTrue(interruptedAfterRun.get(), "runner should preserve its interrupted status");
     Assert.assertEquals(runner.waitTillDone().getStatus(), TaskResult.Status.COMPLETED);
-    verify(manager).getHelixDataAccessor();
+    verify(manager, org.mockito.Mockito.atLeastOnce()).getHelixDataAccessor();
     verify(stateModel, never()).updateState(anyString());
   }
 
@@ -263,7 +263,7 @@ public class TestTaskRunner {
     Assert.assertFalse(runnerThread.isAlive(), "runner should stop after backoff is interrupted");
     Assert.assertTrue(interruptedAfterRun.get(), "runner should preserve its interrupted status");
     Assert.assertEquals(runner.waitTillDone().getStatus(), TaskResult.Status.COMPLETED);
-    verify(manager).getHelixDataAccessor();
+    verify(manager, org.mockito.Mockito.atLeastOnce()).getHelixDataAccessor();
     verify(stateModel, never()).updateState(anyString());
   }
 

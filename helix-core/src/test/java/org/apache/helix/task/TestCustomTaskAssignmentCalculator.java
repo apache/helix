@@ -28,14 +28,14 @@ import java.util.Set;
 import java.util.SortedSet;
 import java.util.TreeSet;
 
-import org.apache.helix.controller.dataproviders.WorkflowControllerDataProvider;
 import org.apache.helix.HelixException;
-import org.apache.helix.task.assigner.TaskAssignResult;
-import org.mockito.Mockito;
+import org.apache.helix.controller.dataproviders.WorkflowControllerDataProvider;
 import org.apache.helix.controller.stages.CurrentStateOutput;
 import org.apache.helix.model.IdealState;
-import org.apache.helix.zookeeper.datamodel.ZNRecord;
+import org.apache.helix.task.assigner.TaskAssignResult;
 import org.apache.helix.task.beans.JobBean;
+import org.apache.helix.zookeeper.datamodel.ZNRecord;
+import org.mockito.Mockito;
 import org.testng.Assert;
 import org.testng.annotations.Test;
 
@@ -54,7 +54,17 @@ public class TestCustomTaskAssignmentCalculator {
       TaskAssignmentCalculator.callCalculator(() -> AbstractTaskDispatcher.copyTaskAssignments(assignments));
       Assert.fail("Expected null partition set to fail");
     } catch (TaskAssignmentCalculator.CalculatorException expected) {
-      Assert.assertTrue(expected.getCause() instanceof NullPointerException);
+      Assert.assertEquals(expected.getCause().getMessage(),
+          "getTaskAssignment returned null partition set for instance instance");
+    }
+    assignments.clear();
+    assignments.put(null, Collections.emptySortedSet());
+    try {
+      TaskAssignmentCalculator.callCalculator(() -> AbstractTaskDispatcher.copyTaskAssignments(assignments));
+      Assert.fail("Expected null instance to fail");
+    } catch (TaskAssignmentCalculator.CalculatorException expected) {
+      Assert.assertEquals(expected.getCause().getMessage(),
+          "getTaskAssignment returned null instance");
     }
     SortedSet<Integer> nullable = new TreeSet<>(java.util.Comparator.nullsFirst(Integer::compareTo));
     nullable.add(null);

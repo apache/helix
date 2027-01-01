@@ -360,9 +360,14 @@ public class TestTaskAssignmentCalculator extends TaskTestBase {
       _driver.start(new Workflow.Builder(workflow).addJob("JOB", job).build());
       Assert.assertTrue(blockingTaskStarted.await(30, TimeUnit.SECONDS));
       Assert.assertTrue(factoryEntered.await(30, TimeUnit.SECONDS));
+      String name = TaskUtil.getNamespacedJobName(workflow, "JOB");
+      Assert.assertTrue(TestHelper.verify(() -> {
+        JobContext context = _driver.getJobContext(name);
+        return context != null && context.getPartitionSet().stream()
+            .anyMatch(partition -> context.getPartitionState(partition) == TaskPartitionState.RUNNING);
+      }, 10000), "a task must be recorded as RUNNING before calculator failure");
       FailingAfterStartCalculator.FAIL_ASSIGNMENT.set(true);
       _driver.resume(workflow);
-      String name = TaskUtil.getNamespacedJobName(workflow, "JOB");
       Assert.assertTrue(TestHelper.verify(() -> _driver.getWorkflowContext(workflow) != null
           && _driver.getWorkflowContext(workflow).getJobState(name) == TaskState.FAILING, 10000));
       releaseFactory.countDown();

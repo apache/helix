@@ -195,13 +195,11 @@ public class JobDispatcher extends AbstractTaskDispatcher {
       if (jobCfg.getTaskAssignmentCalculatorClassName() == null) {
         throw e;
       }
-      if (workflowCtx.getJobState(jobName) != TaskState.FAILING) {
-        Throwable cause = e.getCause() == null ? e : e.getCause();
-        String failureMsg = "Custom task assignment failed for job " + jobName + ": " + cause;
-        LOG.error(failureMsg, e);
-        jobCtx.setInfo(failureMsg);
-        workflowCtx.setJobState(jobName, TaskState.FAILING);
-      }
+      Throwable cause = e.getCause() == null ? e : e.getCause();
+      String failureMsg = "Custom task assignment failed for job " + jobName + ": " + cause;
+      LOG.error(failureMsg, e);
+      jobCtx.setInfo(failureMsg);
+      workflowCtx.setJobState(jobName, TaskState.FAILING);
       newAssignment = computeResourceMapping(jobName, workflowCfg, jobCfg, TaskState.FAILING,
           jobTgtState, liveInstances, currStateOutput, workflowCtx, jobCtx, partitionsToDrop,
           _dataProvider);
@@ -237,7 +235,7 @@ public class JobDispatcher extends AbstractTaskDispatcher {
     // Process all the current assignments of tasks.
     // A failing job only drains existing tasks. Its custom calculator may be the cause
     // of the failure, so it must not be invoked again while draining.
-    boolean drainWithoutCalculator = jobState == TaskState.FAILING
+    boolean drainWithoutCalculator = isJobAbortingTasks(jobState)
         && jobCfg.getTaskAssignmentCalculatorClassName() != null;
     TaskAssignmentCalculator taskAssignmentCal = drainWithoutCalculator ? null
         : TaskAssignmentCalculator.callCalculator(() -> getAssignmentCalculator(jobCfg, cache));

@@ -423,5 +423,6 @@ classes, since the controller loads and executes their code.
 Without this setting, generic and targeted jobs retain their existing
 calculators. An invalid class, constructor, null result or exception from a custom
 calculator fails the job. The reason is recorded in JobContext info and running
-tasks are cancelled. Calculators must return non-null sets and maps. A temporary
+tasks are cancelled. Calculators must return non-null maps, non-null partition sets,
+non-null instance keys, and non-null partition elements. A temporary
 exception also fails the job on the first occurrence.

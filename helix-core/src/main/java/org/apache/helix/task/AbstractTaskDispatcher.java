@@ -55,17 +55,6 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 public abstract class AbstractTaskDispatcher {
-
-  static Map<String, SortedSet<Integer>> copyTaskAssignments(
-      Map<String, SortedSet<Integer>> assignments) {
-    Map<String, SortedSet<Integer>> copy = new HashMap<>();
-    for (Map.Entry<String, SortedSet<Integer>> entry : TaskAssignmentCalculator
-        .requireResult(assignments, "getTaskAssignment").entrySet()) {
-      copy.put(Objects.requireNonNull(entry.getKey(), "getTaskAssignment returned null instance"),
-          TaskAssignmentCalculator.copyPartitions(entry.getValue(), "getTaskAssignment"));
-    }
-    return copy;
-  }
   private static final Logger LOG = LoggerFactory.getLogger(AbstractTaskDispatcher.class);
   private static final String TASK_LATENCY_TAG = "Latency";
 
@@ -73,6 +62,21 @@ public abstract class AbstractTaskDispatcher {
   protected HelixManager _manager;
   protected static RebalanceScheduler _rebalanceScheduler = new RebalanceScheduler();
   protected ClusterStatusMonitor _clusterStatusMonitor;
+
+  static Map<String, SortedSet<Integer>> copyTaskAssignments(
+      Map<String, SortedSet<Integer>> assignments) {
+    Map<String, SortedSet<Integer>> copy = new HashMap<>();
+    for (Map.Entry<String, SortedSet<Integer>> entry : TaskAssignmentCalculator
+        .requireResult(assignments, "getTaskAssignment").entrySet()) {
+      String instance = Objects.requireNonNull(entry.getKey(),
+          "getTaskAssignment returned null instance");
+      SortedSet<Integer> instancePartitions = Objects.requireNonNull(entry.getValue(),
+          "getTaskAssignment returned null partition set for instance " + instance);
+      copy.put(instance,
+          TaskAssignmentCalculator.copyPartitions(instancePartitions, "getTaskAssignment"));
+    }
+    return copy;
+  }
 
   public void init(HelixManager manager) {
     _manager = manager;

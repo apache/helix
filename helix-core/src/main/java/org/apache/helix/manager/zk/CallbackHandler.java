@@ -638,7 +638,7 @@ public class CallbackHandler implements IZkChildListener, IZkDataListener {
   }
 
   public EventType[] getEventTypes() {
-    return (EventType[]) _eventTypes.toArray();
+    return _eventTypes.toArray(new EventType[0]);
   }
 
   /**
